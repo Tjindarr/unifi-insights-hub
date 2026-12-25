@@ -21,6 +21,8 @@ import {
   pruneFirewallOlderThan,
   pruneToMaxSize,
   vacuum,
+  checkpointWal,
+  optimizeDb,
   dbStats,
   setSnapshot,
 } from "./db/queries.ts";
@@ -52,7 +54,9 @@ const DISABLE_AUTH = /^(1|true|yes)$/i.test((env("DISABLE_AUTH", "") ?? "").trim
 // the file on first launch; the UI is the source of truth thereafter.
 const config = new ConfigStore(CONFIG_PATH);
 
+const bootT0 = Date.now();
 const db = openDb(DB_PATH);
+console.log(`[boot] opened ${DB_PATH} in ${Date.now() - bootT0}ms`);
 const insertSyslog = makeSyslogInsert(db);
 const insertFirewall = makeFirewallInsert(db);
 const enrichers = makeEnricherInserts(db);
@@ -184,8 +188,11 @@ threatFeeds.start();
 //   3. maxDbMb               — hard cap on on-disk DB size; oldest rows pruned to fit
 // VACUUM runs every vacuumHours to actually return space to disk.
 
-let lastVacuum = 0;
+// Initialize to now so container restarts don't immediately block on a full
+// multi-GB VACUUM during startup; scheduled cadence handles VACUUM thereafter.
+let lastVacuum = Date.now();
 let retentionTimer: NodeJS.Timeout | null = null;
+let initialRetentionTimer: NodeJS.Timeout | null = null;
 
 export const retention = {
   last: null as null | {
@@ -213,7 +220,10 @@ function runRetention() {
     vacuum(db);
     lastVacuum = now;
     vacuumed = true;
+  } else if (bySyslogAge || byFirewallAge || bySize) {
+    checkpointWal(db);
   }
+  optimizeDb(db);
   const after = dbStats(db).sizeBytes;
   retention.last = {
     at: now, bySyslogAge, byFirewallAge, bySize,
@@ -234,10 +244,6 @@ function scheduleRetention() {
     try { runRetention(); } catch (err) { console.error("[retention] failed", err); }
   }, min * 60_000);
 }
-
-try { runRetention(); } catch (err) { console.error("[retention] failed", err); }
-scheduleRetention();
-config.onChange(scheduleRetention);
 
 // ---- HTTP server ----
 
@@ -299,3 +305,29 @@ if (existsSync(uiRoot)) {
 
 await app.listen({ host: "0.0.0.0", port: HTTP_PORT });
 console.log(`[http] listening on :${HTTP_PORT}`);
+
+// Start retention only after HTTP is listening so large databases never delay
+// container startup or healthchecks.
+scheduleRetention();
+config.onChange(scheduleRetention);
+initialRetentionTimer = setTimeout(() => {
+  try { runRetention(); } catch (err) { console.error("[retention] failed", err); }
+}, 15_000);
+initialRetentionTimer.unref();
+
+// Clean shutdown on SIGTERM/SIGINT so SQLite checkpoints its WAL cleanly.
+let shuttingDown = false;
+async function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[shutdown] received ${signal}, closing cleanly...`);
+  if (initialRetentionTimer) clearTimeout(initialRetentionTimer);
+  if (retentionTimer) clearInterval(retentionTimer);
+  unifi.stop();
+  try { udp.close(); } catch { /* ignore */ }
+  try { await app.close(); } catch { /* ignore */ }
+  try { db.close(); } catch { /* ignore */ }
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
