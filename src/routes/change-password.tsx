@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   changePassword,
+  isAuthDisabled,
   isAuthenticated,
   mustChangePassword,
 } from "@/lib/auth";
@@ -25,6 +26,7 @@ function ChangePasswordPage() {
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  if (isAuthDisabled()) return <Navigate to="/" />;
   if (!isAuthenticated()) return <Navigate to="/login" />;
   const forced = mustChangePassword();
 

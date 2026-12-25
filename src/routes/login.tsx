@@ -1,11 +1,11 @@
 import { createFileRoute, useNavigate, Navigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Shield } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { isAuthenticated, mustChangePassword, signIn } from "@/lib/auth";
+import { isAuthenticated, mustChangePassword, signIn, verifySession } from "@/lib/auth";
 
 export const Route = createFileRoute("/login")({
   head: () => ({
@@ -19,6 +19,23 @@ function LoginPage() {
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [bypassed, setBypassed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    verifySession().then((res) => {
+      if (!cancelled && res.ok && res.authDisabled) {
+        setBypassed(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (bypassed) {
+    return <Navigate to="/" />;
+  }
 
   if (isAuthenticated()) {
     return <Navigate to={mustChangePassword() ? "/change-password" : "/"} />;

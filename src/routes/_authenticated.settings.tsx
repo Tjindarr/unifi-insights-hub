@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { CheckCircle2, Database, DownloadCloud, HardDrive, PlayCircle, RefreshCw, Router, Save, ShieldAlert, XCircle } from "lucide-react";
 
 import { PageHeader } from "@/components/app-shell";
+import { apiFetch } from "@/lib/auth";
 import { formatBytes, formatDateTime } from "@/lib/format";
 
 export const Route = createFileRoute("/_authenticated/settings")({
@@ -99,7 +100,7 @@ function SettingsPage() {
 
   async function loadFeeds() {
     try {
-      const f = await fetch("/api/threat-feeds").then((x) => (x.ok ? x.json() : null));
+      const f = await apiFetch("/api/threat-feeds").then((x) => (x.ok ? x.json() : null));
       if (f?.feeds) setFeeds(f.feeds as FeedStatus[]);
     } catch { /* preview mode */ }
   }
@@ -107,8 +108,8 @@ function SettingsPage() {
   async function load() {
     try {
       const [s, r] = await Promise.all([
-        fetch("/api/settings").then((x) => (x.ok ? x.json() : null)),
-        fetch("/api/retention").then((x) => (x.ok ? x.json() : null)),
+        apiFetch("/api/settings").then((x) => (x.ok ? x.json() : null)),
+        apiFetch("/api/retention").then((x) => (x.ok ? x.json() : null)),
       ]);
       if (s) {
         setSettings(s);
@@ -153,7 +154,7 @@ function SettingsPage() {
         enabled: unifiForm.enabled,
       };
       if (unifiForm.password) body.password = unifiForm.password;
-      const r = await fetch("/api/settings", {
+      const r = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ unifi: body }),
@@ -173,7 +174,7 @@ function SettingsPage() {
   async function testUnifi() {
     setTesting(true); setTestResult(null);
     try {
-      const r = await fetch("/api/settings/test-unifi", {
+      const r = await apiFetch("/api/settings/test-unifi", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -192,7 +193,7 @@ function SettingsPage() {
   async function saveRetention() {
     setSavingRet(true); setRetMsg(null);
     try {
-      const r = await fetch("/api/settings", {
+      const r = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ retention: retForm }),
@@ -201,7 +202,7 @@ function SettingsPage() {
       const j = (await r.json()) as Settings;
       setSettings(j);
       setRetMsg("Saved. Schedule updated.");
-      const ri = await fetch("/api/retention").then((x) => x.json());
+      const ri = await apiFetch("/api/retention").then((x) => x.json());
       setRetention(ri);
     } catch (err) {
       setRetMsg("Save failed: " + (err instanceof Error ? err.message : String(err)));
@@ -211,7 +212,7 @@ function SettingsPage() {
   async function runNow() {
     setBusy(true);
     try {
-      const r = await fetch("/api/retention/run", { method: "POST" });
+      const r = await apiFetch("/api/retention/run", { method: "POST" });
       if (r.ok) {
         const j = await r.json();
         setRetention((d) => (d ? { ...d, last: j.last, db: j.db } : d));
@@ -224,7 +225,7 @@ function SettingsPage() {
     try {
       const patterns = noiseForm.patternsText
         .split("\n").map((s) => s.trim()).filter(Boolean);
-      const r = await fetch("/api/settings", {
+      const r = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -243,7 +244,7 @@ function SettingsPage() {
   async function saveSyslog() {
     setSavingSyslog(true); setSyslogMsg(null);
     try {
-      const r = await fetch("/api/settings", {
+      const r = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ syslog: syslogForm }),
@@ -260,7 +261,7 @@ function SettingsPage() {
   async function saveThreat(opts: { clear?: boolean } = {}) {
     setSavingThreat(true); setThreatMsg(null);
     try {
-      const r = await fetch("/api/settings", {
+      const r = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -281,7 +282,7 @@ function SettingsPage() {
     // Optimistic UI; revert on error.
     setFeeds((prev) => prev.map((f) => (f.id === id ? { ...f, enabled } : f)));
     try {
-      const r = await fetch("/api/settings", {
+      const r = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ threatIntel: { feeds: { [id]: enabled } } }),
@@ -298,7 +299,7 @@ function SettingsPage() {
   async function toggleCheckOnMiss(v: boolean) {
     setCheckOnMiss(v);
     try {
-      const r = await fetch("/api/settings", {
+      const r = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ threatIntel: { checkOnMiss: v } }),
@@ -310,7 +311,7 @@ function SettingsPage() {
   async function refreshFeed(id: string) {
     setRefreshing(id);
     try {
-      await fetch(`/api/threat-feeds/refresh/${encodeURIComponent(id)}`, { method: "POST" });
+      await apiFetch(`/api/threat-feeds/refresh/${encodeURIComponent(id)}`, { method: "POST" });
       await loadFeeds();
     } finally { setRefreshing(null); }
   }
@@ -318,7 +319,7 @@ function SettingsPage() {
   async function refreshAllFeeds() {
     setRefreshing("__all__");
     try {
-      await fetch("/api/threat-feeds/refresh", { method: "POST" });
+      await apiFetch("/api/threat-feeds/refresh", { method: "POST" });
       await loadFeeds();
     } finally { setRefreshing(null); }
   }

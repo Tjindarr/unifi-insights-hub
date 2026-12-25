@@ -106,6 +106,12 @@ export function makeAuth(deps: AuthDeps) {
       const ok = verifyPassword(password, user.salt, user.password);
       return { ok, mustChange: ok && user.must_change === 1 };
     },
+    getUserStatus(username: string | undefined): { username: string | null; mustChange: boolean } {
+      if (!username) return { username: null, mustChange: false };
+      const user = getUser.get(username);
+      if (!user) return { username: null, mustChange: false };
+      return { username: user.username, mustChange: user.must_change === 1 };
+    },
     changePassword(
       username: string,
       currentPassword: string,

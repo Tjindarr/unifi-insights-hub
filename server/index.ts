@@ -21,6 +21,8 @@ import {
   pruneFirewallOlderThan,
   pruneToMaxSize,
   vacuum,
+  checkpointWal,
+  optimizeDb,
   dbStats,
   setSnapshot,
 } from "./db/queries.ts";
@@ -46,12 +48,15 @@ const HTTP_PORT = Number(env("HTTP_PORT", "8095"));
 const SYSLOG_UDP_PORT = Number(env("SYSLOG_UDP_PORT", "514"));
 const DB_PATH = env("DB_PATH", "/data/unifi.db")!;
 const CONFIG_PATH = env("CONFIG_PATH", "/data/config.json")!;
+const DISABLE_AUTH = /^(1|true|yes)$/i.test((env("DISABLE_AUTH", "") ?? "").trim());
 
 // Persistent config in /data — survives container updates. Env vars only seed
 // the file on first launch; the UI is the source of truth thereafter.
 const config = new ConfigStore(CONFIG_PATH);
 
+const bootT0 = Date.now();
 const db = openDb(DB_PATH);
+console.log(`[boot] opened ${DB_PATH} in ${Date.now() - bootT0}ms`);
 const insertSyslog = makeSyslogInsert(db);
 const insertFirewall = makeFirewallInsert(db);
 const enrichers = makeEnricherInserts(db);
@@ -183,8 +188,11 @@ threatFeeds.start();
 //   3. maxDbMb               — hard cap on on-disk DB size; oldest rows pruned to fit
 // VACUUM runs every vacuumHours to actually return space to disk.
 
-let lastVacuum = 0;
+// Initialize to now so container restarts don't immediately block on a full
+// multi-GB VACUUM during startup; scheduled cadence handles VACUUM thereafter.
+let lastVacuum = Date.now();
 let retentionTimer: NodeJS.Timeout | null = null;
+let initialRetentionTimer: NodeJS.Timeout | null = null;
 
 export const retention = {
   last: null as null | {
@@ -212,7 +220,10 @@ function runRetention() {
     vacuum(db);
     lastVacuum = now;
     vacuumed = true;
+  } else if (bySyslogAge || byFirewallAge || bySize) {
+    checkpointWal(db);
   }
+  optimizeDb(db);
   const after = dbStats(db).sizeBytes;
   retention.last = {
     at: now, bySyslogAge, byFirewallAge, bySize,
@@ -234,10 +245,6 @@ function scheduleRetention() {
   }, min * 60_000);
 }
 
-try { runRetention(); } catch (err) { console.error("[retention] failed", err); }
-scheduleRetention();
-config.onChange(scheduleRetention);
-
 // ---- HTTP server ----
 
 const auth = makeAuth({
@@ -246,6 +253,10 @@ const auth = makeAuth({
   seedUser: env("DASH_USER"),
   seedPassword: env("DASH_PASSWORD"),
 });
+
+if (DISABLE_AUTH) {
+  console.warn("[auth] DISABLE_AUTH is enabled — all API, WebSocket, and UI authentication checks are bypassed");
+}
 
 const app = Fastify({ logger: { level: "info" } });
 await app.register(cookie);
@@ -258,18 +269,21 @@ await registerApi(app, {
   unifi,
   retention: { state: retention, run: runRetention },
   threatFeeds,
+  disableAuth: DISABLE_AUTH,
 });
 
 
 
 app.get("/ws", { websocket: true }, (conn, req) => {
-  const cookies = (req.headers.cookie ?? "")
-    .split(";")
-    .map((s) => s.trim().split("="))
-    .reduce<Record<string, string>>((a, [k, v]) => ((a[k] = v), a), {});
-  if (!auth.verifyCookie(cookies[auth.cookieName])) {
-    conn.socket.close(4401, "unauthorized");
-    return;
+  if (!DISABLE_AUTH) {
+    const cookies = (req.headers.cookie ?? "")
+      .split(";")
+      .map((s) => s.trim().split("="))
+      .reduce<Record<string, string>>((a, [k, v]) => ((a[k] = v), a), {});
+    if (!auth.verifyCookie(cookies[auth.cookieName])) {
+      conn.socket.close(4401, "unauthorized");
+      return;
+    }
   }
   const handle = { send: (m: string) => conn.socket.send(m) };
   wsClients.add(handle);
@@ -291,3 +305,29 @@ if (existsSync(uiRoot)) {
 
 await app.listen({ host: "0.0.0.0", port: HTTP_PORT });
 console.log(`[http] listening on :${HTTP_PORT}`);
+
+// Start retention only after HTTP is listening so large databases never delay
+// container startup or healthchecks.
+scheduleRetention();
+config.onChange(scheduleRetention);
+initialRetentionTimer = setTimeout(() => {
+  try { runRetention(); } catch (err) { console.error("[retention] failed", err); }
+}, 15_000);
+initialRetentionTimer.unref();
+
+// Clean shutdown on SIGTERM/SIGINT so SQLite checkpoints its WAL cleanly.
+let shuttingDown = false;
+async function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[shutdown] received ${signal}, closing cleanly...`);
+  if (initialRetentionTimer) clearTimeout(initialRetentionTimer);
+  if (retentionTimer) clearInterval(retentionTimer);
+  unifi.stop();
+  try { udp.close(); } catch { /* ignore */ }
+  try { await app.close(); } catch { /* ignore */ }
+  try { db.close(); } catch { /* ignore */ }
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
