@@ -6,7 +6,7 @@ import {
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
-import { signOut } from "@/lib/auth";
+import { isAuthDisabled, signOut } from "@/lib/auth";
 import { useUI } from "@/lib/ui-store";
 import { TimeRangePicker } from "@/components/time-range";
 import { HealthBanner } from "@/components/health-banner";
@@ -37,8 +37,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const { setPaletteOpen } = useUI();
 
-  function handleSignOut() {
-    signOut();
+  async function handleSignOut() {
+    await signOut();
     navigate({ to: "/login" });
   }
 
@@ -86,15 +86,17 @@ export function AppShell({ children }: { children: ReactNode }) {
           ))}
         </nav>
 
-        <div className="border-t border-sidebar-border p-2">
-          <button
-            onClick={handleSignOut}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground transition-colors"
-          >
-            <LogOut className="h-4 w-4" />
-            Sign out
-          </button>
-        </div>
+        {!isAuthDisabled() && (
+          <div className="border-t border-sidebar-border p-2">
+            <button
+              onClick={handleSignOut}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-sm text-muted-foreground hover:bg-sidebar-accent/60 hover:text-sidebar-foreground transition-colors"
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out
+            </button>
+          </div>
+        )}
       </aside>
 
       <main className="min-w-0 flex flex-col">

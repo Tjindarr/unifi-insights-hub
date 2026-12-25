@@ -2,7 +2,7 @@ import { createFileRoute, Navigate, Outlet } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
 import { AppShell } from "@/components/app-shell";
-import { isAuthenticated, mustChangePassword } from "@/lib/auth";
+import { verifySession } from "@/lib/auth";
 import { UIProvider } from "@/lib/ui-store";
 
 export const Route = createFileRoute("/_authenticated")({
@@ -15,9 +15,17 @@ function AuthenticatedLayout() {
   const [forceChange, setForceChange] = useState(false);
 
   useEffect(() => {
-    setAuthed(isAuthenticated());
-    setForceChange(mustChangePassword());
-    setReady(true);
+    let cancelled = false;
+    verifySession().then((res) => {
+      if (cancelled) return;
+      setAuthed(res.ok);
+      setForceChange(res.ok ? res.mustChange : false);
+      setReady(true);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   if (!ready) return <div className="min-h-screen bg-background" />;

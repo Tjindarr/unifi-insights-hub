@@ -46,6 +46,7 @@ const HTTP_PORT = Number(env("HTTP_PORT", "8095"));
 const SYSLOG_UDP_PORT = Number(env("SYSLOG_UDP_PORT", "514"));
 const DB_PATH = env("DB_PATH", "/data/unifi.db")!;
 const CONFIG_PATH = env("CONFIG_PATH", "/data/config.json")!;
+const DISABLE_AUTH = /^(1|true|yes)$/i.test((env("DISABLE_AUTH", "") ?? "").trim());
 
 // Persistent config in /data — survives container updates. Env vars only seed
 // the file on first launch; the UI is the source of truth thereafter.
@@ -247,6 +248,10 @@ const auth = makeAuth({
   seedPassword: env("DASH_PASSWORD"),
 });
 
+if (DISABLE_AUTH) {
+  console.warn("[auth] DISABLE_AUTH is enabled — all API, WebSocket, and UI authentication checks are bypassed");
+}
+
 const app = Fastify({ logger: { level: "info" } });
 await app.register(cookie);
 await app.register(websocket);
@@ -258,18 +263,21 @@ await registerApi(app, {
   unifi,
   retention: { state: retention, run: runRetention },
   threatFeeds,
+  disableAuth: DISABLE_AUTH,
 });
 
 
 
 app.get("/ws", { websocket: true }, (conn, req) => {
-  const cookies = (req.headers.cookie ?? "")
-    .split(";")
-    .map((s) => s.trim().split("="))
-    .reduce<Record<string, string>>((a, [k, v]) => ((a[k] = v), a), {});
-  if (!auth.verifyCookie(cookies[auth.cookieName])) {
-    conn.socket.close(4401, "unauthorized");
-    return;
+  if (!DISABLE_AUTH) {
+    const cookies = (req.headers.cookie ?? "")
+      .split(";")
+      .map((s) => s.trim().split("="))
+      .reduce<Record<string, string>>((a, [k, v]) => ((a[k] = v), a), {});
+    if (!auth.verifyCookie(cookies[auth.cookieName])) {
+      conn.socket.close(4401, "unauthorized");
+      return;
+    }
   }
   const handle = { send: (m: string) => conn.socket.send(m) };
   wsClients.add(handle);
