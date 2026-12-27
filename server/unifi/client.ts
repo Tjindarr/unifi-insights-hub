@@ -1,7 +1,7 @@
 // Minimal UniFi controller poller. Works with UniFi OS local accounts on a UDR
 // or self-hosted controller. Tolerates self-signed certs.
 
-import { Agent, fetch } from "undici";
+import { Agent, fetch, type Response } from "undici";
 
 const agent = new Agent({ connect: { rejectUnauthorized: false } });
 
@@ -69,28 +69,57 @@ export class UnifiClient {
     return `https://${this.cfg.host}`;
   }
 
-  private async login(): Promise<void> {
-    const res = await fetch(`${this.base()}/api/auth/login`, {
+  // UniFi OS consoles proxy Network API calls through /proxy/network. Classic
+  // self-hosted controllers serve the same API directly, without that prefix.
+  private loginPath: "/api/auth/login" | "/api/login" | null = null;
+
+  private apiPath(path: string): string {
+    if (this.loginPath === "/api/login" && path.startsWith("/proxy/network")) {
+      return path.slice("/proxy/network".length);
+    }
+    return path;
+  }
+
+  private attemptLogin(path: "/api/auth/login" | "/api/login"): Promise<Response> {
+    return fetch(`${this.base()}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ username: this.cfg.user, password: this.cfg.password }),
       dispatcher: agent,
     });
-    if (!res.ok) {
+  }
+
+  private async login(): Promise<void> {
+    // Try UniFi OS first, then classic self-hosted Network controllers. Once
+    // one succeeds, remember it so re-authentication does not probe both.
+    const candidates = this.loginPath ? [this.loginPath] : (["/api/auth/login", "/api/login"] as const);
+    let lastError: Error | null = null;
+
+    for (const path of candidates) {
+      const res = await this.attemptLogin(path);
       if (res.status === 429) {
         const retry = parseRetryAfter(res.headers.get("retry-after")) || 5 * 60_000;
         throw new UnifiRateLimitError(`UniFi login failed: 429 Too Many Requests`, retry);
       }
-      throw new Error(`UniFi login failed: ${res.status} ${res.statusText}`);
+      if (!res.ok) {
+        lastError = new Error(`UniFi login failed (${path}): ${res.status} ${res.statusText}`);
+        continue;
+      }
+
+      this.loginPath = path;
+      const setCookies = res.headers.getSetCookie?.() ?? [];
+      const cookieStr = setCookies.map((c) => c.split(";")[0]).join("; ");
+      const csrf = res.headers.get("x-csrf-token") ?? undefined;
+      this.cookies = { auth: cookieStr, csrf };
+      return;
     }
-    const setCookies = res.headers.getSetCookie?.() ?? [];
-    const cookieStr = setCookies.map((c) => c.split(";")[0]).join("; ");
-    const csrf = res.headers.get("x-csrf-token") ?? undefined;
-    this.cookies = { auth: cookieStr, csrf };
+
+    throw lastError ?? new Error("UniFi login failed: no login endpoint responded");
   }
 
-  private async call<T = unknown>(path: string, body?: unknown): Promise<T> {
+  private async call<T = unknown>(rawPath: string, body?: unknown): Promise<T> {
     if (!this.cookies) await this.login();
+    const path = this.apiPath(rawPath);
     const doFetch = () =>
       fetch(`${this.base()}${path}`, {
         method: body !== undefined ? "POST" : "GET",
