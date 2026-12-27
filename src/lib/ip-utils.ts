@@ -3,6 +3,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 
+import { apiFetch, UnauthorizedError } from "./auth";
+
 /** RFC1918 / loopback / link-local / multicast / CGNAT. */
 export function isPrivateIp(ip?: string | null): boolean {
   if (!ip) return true;
@@ -63,13 +65,12 @@ export function useIpInfo(ips: string[]) {
     enabled: sorted.length > 0,
     staleTime: 6 * 60 * 60 * 1000,
     refetchOnWindowFocus: false,
+    retry: (failureCount, error) => !(error instanceof UnauthorizedError) && failureCount < 3,
     queryFn: async () => {
       const out: Record<string, IpInfo> = {};
       for (let i = 0; i < sorted.length; i += 80) {
         const chunk = sorted.slice(i, i + 80);
-        const r = await fetch(`/api/ipinfo?ips=${encodeURIComponent(chunk.join(","))}`, {
-          credentials: "include",
-        });
+        const r = await apiFetch(`/api/ipinfo?ips=${encodeURIComponent(chunk.join(","))}`);
         if (!r.ok) continue;
         const j = (await r.json()) as { data?: Record<string, IpInfo> };
         Object.assign(out, j.data ?? {});

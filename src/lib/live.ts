@@ -8,6 +8,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { apiFetch, UnauthorizedError } from "./auth";
+
 import {
   clients as mockClients,
   firewallEvents as mockFw,
@@ -45,7 +47,7 @@ import {
 // ---------------------------------------------------------------------------
 
 async function getJson<T>(url: string): Promise<T | null> {
-  const res = await fetch(url, { credentials: "include" });
+  const res = await apiFetch(url);
   if (res.status === 204 || res.status === 404) return null;
   if (!res.ok) throw new Error(`${url} → ${res.status}`);
   // Some endpoints might return empty body
@@ -65,6 +67,7 @@ function useLive<T>(
   const { data, isLoading } = useQuery({
     queryKey: [key],
     queryFn: fetcher,
+    retry: (failureCount, error) => !(error instanceof UnauthorizedError) && failureCount < 3,
     refetchInterval: refetchMs === false ? false : refetchMs,
     refetchOnWindowFocus: refetchMs !== false,
     staleTime: refetchMs === false ? Infinity : refetchMs / 2,

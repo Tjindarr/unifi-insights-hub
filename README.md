@@ -269,6 +269,8 @@ Almost everything is configurable from the UI and persisted in
 | `CONFIG_PATH` | `/data/config.json` | Persistent settings file |
 | `DASH_USER` | `admin` | Seed username (first launch only) |
 | `DASH_PASSWORD` | `admin` | Seed password (forced change on first login) |
+| `SESSION_MAX_AGE_DAYS` | `7` | Session cookie lifetime in days (1–3650) |
+| `DISABLE_AUTH` | `false` | Set to `true` to disable built-in login and API/WebSocket auth (for use behind an authenticating reverse proxy such as Nginx + Organizr) |
 | `RETENTION_DAYS` | `30` | Seed retention for syslog |
 | `RETENTION_FIREWALL_DAYS` | `RETENTION_DAYS` | Seed retention for firewall events |
 | `RETENTION_MAX_DB_MB` | `2048` | Seed hard cap on DB size |

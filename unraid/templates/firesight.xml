@@ -86,6 +86,14 @@ Features:
           Description="Seed password for the first login (forced change on first login)."
           Type="Variable" Display="advanced" Required="false" Mask="true">admin</Config>
 
+  <Config Name="Session Lifetime (Days)" Target="SESSION_MAX_AGE_DAYS" Default="7"
+          Description="How many days a dashboard login session cookie stays valid before requiring sign-in again."
+          Type="Variable" Display="advanced" Required="false" Mask="false">7</Config>
+
+  <Config Name="Disable Authentication" Target="DISABLE_AUTH" Default="false"
+          Description="Set to true to disable FireSight's built-in login screen and API/WebSocket auth. Only enable when protected by an external auth layer (e.g. Nginx + Organizr)."
+          Type="Variable" Display="advanced" Required="false" Mask="false">false</Config>
+
   <Config Name="Retention Days (Syslog)" Target="RETENTION_DAYS" Default="30"
           Description="Drop syslog rows older than N days. Can also be changed from Settings in the UI."
           Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>

@@ -9,6 +9,7 @@ export type DB = ReturnType<typeof openDb>;
 
 export function openDb(path: string) {
   const db = new Database(path);
+  db.pragma("busy_timeout = 5000");
   db.pragma("journal_mode = WAL");
   db.pragma("synchronous = NORMAL");
   db.pragma("temp_store = MEMORY");
@@ -18,16 +19,14 @@ export function openDb(path: string) {
   const schema = readFileSync(join(here, "schema.sql"), "utf8");
   db.exec(schema);
   // Backfill the firewall FTS mirror the first time it appears (for DBs that
-  // pre-date the FTS index). One-shot: cheap once, no-op afterwards.
+  // pre-date the FTS index). O(1) existence checks avoid scanning large tables on boot.
   try {
-    const ftsCount = (db.prepare("SELECT COUNT(*) AS n FROM firewall_events_fts").get() as { n: number }).n;
-    const fwCount = (db.prepare("SELECT COUNT(*) AS n FROM firewall_events").get() as { n: number }).n;
-    if (fwCount > 0 && ftsCount === 0) {
+    const hasFw = !!db.prepare("SELECT 1 FROM firewall_events LIMIT 1").get();
+    const hasFts = hasFw ? !!db.prepare("SELECT 1 FROM firewall_events_fts LIMIT 1").get() : true;
+    if (hasFw && !hasFts) {
       db.exec("INSERT INTO firewall_events_fts(firewall_events_fts) VALUES('rebuild')");
     }
   } catch { /* best-effort */ }
-  // Refresh planner stats so partial / composite indexes are picked up.
-  try { db.exec("ANALYZE"); } catch { /* best-effort */ }
   return db;
 }
 
@@ -165,6 +164,16 @@ export function syslogBuckets(
 export function vacuum(db: Database.Database) {
   // VACUUM cannot run inside a transaction.
   db.exec("VACUUM");
+  // Flush and truncate the WAL written by VACUUM so unifi.db-wal doesn't stay huge on disk.
+  try { db.pragma("wal_checkpoint(TRUNCATE)"); } catch { /* best-effort */ }
+}
+
+export function checkpointWal(db: Database.Database) {
+  try { db.pragma("wal_checkpoint(PASSIVE)"); } catch { /* best-effort */ }
+}
+
+export function optimizeDb(db: Database.Database) {
+  try { db.pragma("optimize"); } catch { /* best-effort */ }
 }
 
 // ---- Syslog inserts ----

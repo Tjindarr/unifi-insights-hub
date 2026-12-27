@@ -37,6 +37,7 @@ type Deps = {
   unifi: UnifiManager;
   retention: { state: RetentionState; run: () => void };
   threatFeeds: ThreatFeedManager;
+  disableAuth?: boolean;
 };
 
 // ---- AbuseIPDB quota tracking --------------------------------------------
@@ -68,29 +69,49 @@ function markAbuseExhausted(reason: string) {
   abuseQuota.lastError = reason;
 }
 
+function getSessionMaxAgeSec(): number {
+  const raw = Number(process.env.SESSION_MAX_AGE_DAYS);
+  const days = Number.isFinite(raw) && raw > 0 ? Math.min(3650, raw) : 7;
+  return Math.max(60, Math.floor(days * 60 * 60 * 24));
+}
+
 export async function registerApi(
   app: FastifyInstance,
-  { db, auth, config, unifi, retention, threatFeeds }: Deps,
+  { db, auth, config, unifi, retention, threatFeeds, disableAuth = false }: Deps,
 ) {
   // ---- auth ----
   app.post<{ Body: { username: string; password: string } }>("/api/login", async (req, reply) => {
+    if (disableAuth) return { ok: true, mustChange: false, authDisabled: true };
     const { username, password } = req.body ?? ({} as Record<string, string>);
     if (!username || !password) return reply.code(400).send({ ok: false });
     const result = auth.checkCredentials(username, password);
     if (!result.ok) return reply.code(401).send({ ok: false });
     const cookie = auth.issueCookie();
+    const maxAge = getSessionMaxAgeSec();
     reply.setCookie(auth.cookieName, cookie, {
-      path: "/", httpOnly: true, sameSite: "lax", maxAge: 60 * 60 * 24 * 7,
+      path: "/", httpOnly: true, sameSite: "lax", maxAge,
     });
     reply.setCookie("unifi_user", username, {
-      path: "/", httpOnly: true, sameSite: "lax", maxAge: 60 * 60 * 24 * 7,
+      path: "/", httpOnly: true, sameSite: "lax", maxAge,
     });
     return { ok: true, mustChange: result.mustChange };
+  });
+
+  app.get("/api/me", async (req) => {
+    if (disableAuth) {
+      return { ok: true, authDisabled: true, username: null, mustChange: false };
+    }
+    const cookies = req.cookies as Record<string, string | undefined>;
+    const status = auth.getUserStatus(cookies["unifi_user"]);
+    return { ok: true, authDisabled: false, username: status.username, mustChange: status.mustChange };
   });
 
   app.post<{ Body: { currentPassword: string; newPassword: string } }>(
     "/api/change-password",
     async (req, reply) => {
+      if (disableAuth) {
+        return reply.code(400).send({ ok: false, error: "authentication is disabled" });
+      }
       const cookies = req.cookies as Record<string, string | undefined>;
       if (!auth.verifyCookie(cookies[auth.cookieName])) {
         return reply.code(401).send({ ok: false, error: "unauthorized" });
@@ -109,16 +130,20 @@ export async function registerApi(
 
   app.post("/api/logout", async (_req, reply) => {
     reply.clearCookie(auth.cookieName, { path: "/" });
+    reply.clearCookie("unifi_user", { path: "/" });
     return { ok: true };
   });
 
   app.addHook("preHandler", async (req, reply) => {
-    if (!req.url.startsWith("/api/")) return;
+    if (disableAuth) return;
+    const path = req.url.split("?")[0];
+    if (!path.startsWith("/api/")) return;
     if (
-      req.url === "/api/login" ||
-      req.url === "/api/health" ||
-      req.url === "/api/change-password" ||
-      req.url.startsWith("/api/_debug/")
+      path === "/api/login" ||
+      path === "/api/logout" ||
+      path === "/api/health" ||
+      path === "/api/change-password" ||
+      path.startsWith("/api/_debug/")
     ) return;
     const cookie = (req.cookies as Record<string, string | undefined>)[auth.cookieName];
     if (!auth.verifyCookie(cookie)) return reply.code(401).send({ ok: false, error: "unauthorized" });

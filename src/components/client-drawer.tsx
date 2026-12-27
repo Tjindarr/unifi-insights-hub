@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/sheet";
 import { clients as mockClientsList, firewallEvents as mockFwEvents } from "@/lib/mock-data";
 import { clientHistory, clientDpi } from "@/lib/mock-extra";
+import { apiFetch } from "@/lib/auth";
 import { useClients, useFirewall } from "@/lib/live";
 import { isBlockedAction } from "@/lib/firewall-format";
 import { formatBits, formatBytes, formatTime, relativeTime } from "@/lib/format";
@@ -65,7 +66,7 @@ export function ClientDrawer({ id, onClose }: { id: string | null; onClose: () =
     setDetails(null);
     if (!client?.mac) return;
     let cancelled = false;
-    fetch(`/api/clients/${encodeURIComponent(client.mac)}/details`)
+    apiFetch(`/api/clients/${encodeURIComponent(client.mac)}/details`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => { if (!cancelled && d) setDetails(d as ClientDetails); })
       .catch(() => { /* offline / preview */ });
