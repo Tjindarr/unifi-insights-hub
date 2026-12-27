@@ -15,12 +15,17 @@ export type FirewallFields = {
   rssi: number | null;
   reason: string | null;
   raw_json: string | null;
+  // Device name carried by the log line itself (UniFi Network 10.x CEF), so
+  // the client can be named even when the UniFi API poller is not configured.
+  client_name: string | null;
+  client_name_source: "unifi_alias" | "unifi_hostname" | null;
 };
 
 const EMPTY: FirewallFields = {
   rule: null, action: null, event_type: null, message_type: null,
   client_mac: null, src_ip: null, src_port: null, dst_ip: null, dst_port: null,
   proto: null, vap: null, rssi: null, reason: null, raw_json: null,
+  client_name: null, client_name_source: null,
 };
 
 const DEAUTH_REASONS: Record<string, string> = {
@@ -80,25 +85,39 @@ export function extractFirewall(message: string, appname: string): FirewallField
       kv.UNIFIdstZone != null ||
       kv.UNIFIpolicyType != null ||
       kv.UNIFIpolicyName != null ||
+      kv.UNIFIfirewallPolicy != null ||
       kv.UNIFIcategory === "Security";
 
     if (isFirewallCef) {
-      result.rule = kv.UNIFIpolicyName || `ZBF-${kv.UNIFIpolicyType ?? "Policy"}`;
+      // Network 10.x "Blocked by Firewall" (event 203) has no src=/proto=/spt=
+      // keys: the source is only in UNIFIsrcClient* and the policy name only
+      // in UNIFIfirewallPolicy.
+      const policyName = kv.UNIFIpolicyName || kv.UNIFIfirewallPolicy || null;
+      result.rule = policyName || `ZBF-${kv.UNIFIpolicyType ?? "Policy"}`;
       result.action = normalizeCefAction(kv.act, eventName);
       result.event_type = eventName.toLowerCase().replace(/\s+/g, "_");
       result.message_type = "UNIFI_CEF_FIREWALL";
-      result.src_ip = kv.src ?? null;
-      result.dst_ip = kv.dst ?? kv.UNIFIdstClientAlias ?? kv.UNIFIdstClientHostname ?? null;
+      result.src_ip = kv.src ?? kv.UNIFIsrcClientIp ?? null;
+      result.dst_ip = kv.dst ?? kv.UNIFIdstClientIp ?? kv.UNIFIdstClientAlias ?? kv.UNIFIdstClientHostname ?? null;
       result.src_port = kv.spt ? Number(kv.spt) : null;
       result.dst_port = kv.dpt ? Number(kv.dpt) : null;
       result.proto = kv.proto ?? null;
-      result.client_mac = (kv.UNIFIdstClientMac || kv.UNIFIdeviceMac || "").toLowerCase() || null;
+      result.client_mac = (kv.UNIFIsrcClientMac || kv.UNIFIdstClientMac || kv.UNIFIdeviceMac || "").toLowerCase() || null;
+      if (kv.UNIFIsrcClientMac) {
+        if (kv.UNIFIsrcClientAlias) {
+          result.client_name = kv.UNIFIsrcClientAlias;
+          result.client_name_source = "unifi_alias";
+        } else if (kv.UNIFIsrcClientHostname) {
+          result.client_name = kv.UNIFIsrcClientHostname;
+          result.client_name_source = "unifi_hostname";
+        }
+      }
       result.reason = kv.UNIFIipsSignature || kv.msg || eventName;
       result.raw_json = JSON.stringify({
         srcZone: kv.UNIFIsrcZone ?? null,
         dstZone: kv.UNIFIdstZone ?? null,
         policyType: kv.UNIFIpolicyType ?? null,
-        policyName: kv.UNIFIpolicyName ?? null,
+        policyName,
         risk: kv.UNIFIrisk ?? null,
         signature: kv.UNIFIipsSignature ?? null,
         signatureId: kv.UNIFIipsSignatureId ?? null,

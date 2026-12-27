@@ -28,6 +28,7 @@ import {
 } from "./db/queries.ts";
 import { parseSyslog } from "./syslog/parser.ts";
 import { extractFirewall } from "./syslog/unifi-firewall.ts";
+import { upsertClientName } from "./db/queries.ts";
 import { recordParse } from "./syslog/parse-health.ts";
 import {
   applyNoiseFilter,
@@ -133,6 +134,10 @@ udp.on("message", (buf, rinfo) => {
         reason: fw.reason,
         raw_json: fw.raw_json,
       });
+      if (fw.client_mac && fw.client_name && fw.client_name_source) {
+        try { upsertClientName(db, fw.client_mac, fw.client_name, fw.client_name_source, parsed.time); }
+        catch { /* name cache is best-effort */ }
+      }
       invalidateBucketCache();
     }
 
