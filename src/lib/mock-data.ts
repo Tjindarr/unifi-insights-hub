@@ -76,6 +76,8 @@ export type FirewallEvent = {
   messageType: string;
   clientMac?: string;
   clientName?: string;
+  /** Client IP for internal events (DHCP/CEF); firewall events use srcIp/dstIp. */
+  clientIp?: string;
   srcIp?: string;
   srcPort?: number;
   dstIp?: string;

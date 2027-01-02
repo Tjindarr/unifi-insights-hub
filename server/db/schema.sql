@@ -224,6 +224,29 @@ CREATE TABLE IF NOT EXISTS threat_feed_meta (
   cidr_count       INTEGER DEFAULT 0
 );
 
+-- UniFi CEF client/audit events and AP hostapd client lifecycle events that
+-- are not firewall hits. Merged with wifi_auth_events and dhcp_leases by
+-- /api/internal/events so the Internal view shows real Wi-Fi activity.
+CREATE TABLE IF NOT EXISTS internal_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  syslog_id   INTEGER NOT NULL DEFAULT 0,
+  time        INTEGER NOT NULL,
+  host        TEXT,
+  source      TEXT NOT NULL,      -- cef | hostapd
+  event_type  TEXT NOT NULL,      -- wifi_client_roamed, sta_associated, network_accessed, ...
+  outcome     TEXT,               -- success | failure | info
+  client_mac  TEXT,
+  client_ip   TEXT,
+  client_name TEXT,
+  vap         TEXT,
+  rssi        INTEGER,
+  reason      TEXT,
+  raw_json    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_internal_events_time ON internal_events(time DESC);
+CREATE INDEX IF NOT EXISTS idx_internal_events_type ON internal_events(event_type, time DESC);
+CREATE INDEX IF NOT EXISTS idx_internal_events_mac  ON internal_events(client_mac, time DESC) WHERE client_mac IS NOT NULL;
+
 -- ---- Persistent MAC → name cache ----------------------------------------
 -- Once a device is named (by the UniFi controller's alias/name/hostname, or
 -- by a DHCP lease hostname), the name sticks here so historical firewall and

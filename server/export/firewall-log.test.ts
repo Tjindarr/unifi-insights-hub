@@ -492,6 +492,38 @@ describe("FirewallLogExporter", () => {
     expect(lines).toHaveLength(2);
   });
 
+  it("excludes STA-TRACKER association rows from the export", () => {
+    const exporter = new FirewallLogExporter({
+      db,
+      getConfig: () => cfg(),
+      threatFeeds: { lookup: () => null },
+      tickMs: 60_000,
+      logger: { info: () => {}, warn: () => {} },
+    });
+    exporter.tick(); // cursor at current end
+    insertRow({
+      ...iptablesRow(),
+      rule: "STA-TRACKER",
+      action: "success",
+      message_type: "STA_ASSOC_TRACKER",
+      event_type: "association",
+      src_ip: null,
+      src_port: null,
+      dst_ip: null,
+      dst_port: null,
+      proto: null,
+      raw_json: JSON.stringify({ message_type: "STA_ASSOC_TRACKER", event_type: "association" }),
+    });
+    insertRow(iptablesRow());
+    const written = exporter.tick();
+    expect(written).toBe(1);
+    const lines = readFileSync(join(dir, "firewall-events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(1);
+    expect(lines[0].direction).toBe("inbound");
+    expect(lines[0].rule).toBe("Block All Traffic");
+    expect(exporter.status().filtered).toBe(1);
+  });
+
   it("rotates when the current file would exceed maxFileMb", () => {
     // 1 MB cap and big-ish lines: fill the current file close to the cap first.
     const base = join(dir, "firewall-events.jsonl");

@@ -46,6 +46,21 @@ async function buildFixture(feedIps: string[] = []): Promise<Fixture> {
       geo_fetched_at INTEGER, abuse_score INTEGER, abuse_reports INTEGER, abuse_fetched_at INTEGER
     );
     CREATE TABLE client_name_cache (mac TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE internal_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, syslog_id INTEGER NOT NULL DEFAULT 0,
+      time INTEGER NOT NULL, host TEXT, source TEXT NOT NULL, event_type TEXT NOT NULL,
+      outcome TEXT, client_mac TEXT, client_ip TEXT, client_name TEXT,
+      vap TEXT, rssi INTEGER, reason TEXT, raw_json TEXT
+    );
+    CREATE TABLE wifi_auth_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, mac TEXT NOT NULL,
+      vap TEXT, event_type TEXT, message_type TEXT, assoc_status INTEGER,
+      auth_failures INTEGER, rssi INTEGER, reason_code TEXT, reason TEXT
+    );
+    CREATE TABLE dhcp_leases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, mac TEXT NOT NULL,
+      ip TEXT NOT NULL, hostname TEXT, op TEXT
+    );
   `);
 
   const config = new ConfigStore(join(dir, "config.json"));
@@ -180,6 +195,73 @@ describe("export settings + status API", () => {
     expect(body.files).toHaveLength(1);
     expect(body.files[0].size).toBeGreaterThan(0);
     expect(body.config).toMatchObject({ enabled: true });
+  });
+});
+
+describe("/api/internal/events", () => {
+  let fx: Fixture;
+
+  beforeEach(async () => {
+    fx = await buildFixture();
+    const T = Date.parse("2027-01-02T10:00:00Z");
+    fx.db.prepare(`INSERT INTO internal_events
+      (time, host, source, event_type, outcome, client_mac, client_ip, client_name, vap, rssi, reason, raw_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      T, "Berget-UDR7", "cef", "wifi_client_roamed", "success",
+      "f0:d7:93:13:59:17", "172.16.10.124", "Ella iPhone", "Berget", -72, "roamed",
+      JSON.stringify({ UNIFIconnectedToDeviceName: "U7 Pro XG" }),
+    );
+    fx.db.prepare(`INSERT INTO wifi_auth_events
+      (time, mac, vap, event_type, message_type, assoc_status, auth_failures, rssi, reason_code, reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      T + 1000, "f0:d7:93:13:59:17", "wifi0ap0", "failure", "STA_ASSOC_TRACKER", 0, 2, null, "15", "4-way handshake timeout",
+    );
+    fx.db.prepare("INSERT INTO dhcp_leases (time, mac, ip, hostname, op) VALUES (?, ?, ?, ?, ?)")
+      .run(T + 2000, "f0:d7:93:13:59:17", "172.16.10.124", "Ella iPhone", "DHCPACK");
+  });
+  afterEach(async () => {
+    await fx.app.close();
+    fx.db.close();
+    rmSync(fx.dir, { recursive: true, force: true });
+  });
+
+  it("returns merged internal events newest first", async () => {
+    const res = await fx.app.inject({ method: "GET", url: "/api/internal/events?limit=50" });
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body).toHaveLength(3);
+    expect(body.map((r: { event_type: string }) => r.event_type)).toEqual(["dhcp_ack", "failure", "wifi_client_roamed"]);
+    expect(body[0].category).toBe("other");
+    expect(body[1].category).toBe("auth-failure");
+    expect(body[2].category).toBe("roam");
+  });
+
+  it("supports category and q filters", async () => {
+    const cat = await fx.app.inject({ method: "GET", url: "/api/internal/events?category=auth-failure" });
+    expect(cat.json().map((r: { event_type: string }) => r.event_type)).toEqual(["failure"]);
+
+    const q = await fx.app.inject({ method: "GET", url: "/api/internal/events?q=ella" });
+    expect(q.json()).toHaveLength(2);
+  });
+
+  it("buckets merged internal events", async () => {
+    const T = Date.parse("2027-01-02T10:00:00Z");
+    const res = await fx.app.inject({
+      method: "GET",
+      url: `/api/internal/buckets?since=${T - 60_000}&until=${T + 600_000}&bucketMs=600000`,
+    });
+    expect(res.statusCode).toBe(200);
+    const rows = res.json();
+    expect(Array.isArray(rows)).toBe(true);
+    const totals = rows.reduce(
+      (a: Record<string, number>, r: Record<string, number>) => ({
+        roam: a.roam + r.roam,
+        authFailure: a.authFailure + r.authFailure,
+        other: a.other + r.other,
+      }),
+      { roam: 0, authFailure: 0, other: 0 },
+    );
+    expect(totals).toEqual({ roam: 1, authFailure: 1, other: 1 });
   });
 });
 

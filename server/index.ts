@@ -36,6 +36,7 @@ import {
   makeEnricherInserts,
   pruneEnrichmentsOlderThan,
 } from "./syslog/enrichers.ts";
+import { extractInternalEvent, makeInternalEventInsert } from "./syslog/internal-events.ts";
 import { UnifiManager } from "./unifi/manager.ts";
 import { makeAuth } from "./auth.ts";
 import { registerApi } from "./api/routes.ts";
@@ -62,6 +63,7 @@ console.log(`[boot] opened ${DB_PATH} in ${Date.now() - bootT0}ms`);
 const insertSyslog = makeSyslogInsert(db);
 const insertFirewall = makeFirewallInsert(db);
 const enrichers = makeEnricherInserts(db);
+const insertInternalEvent = makeInternalEventInsert(db);
 
 // counters for /api/collector
 const counters = { dropped: 0, downgraded: 0, enriched: 0 };
@@ -147,6 +149,17 @@ udp.on("message", (buf, rinfo) => {
     if (enr.staIp || enr.dhcp || enr.wifiAuth) {
       enrichers.apply(parsed, enr);
       counters.enriched++;
+    }
+
+    // Internal events: CEF client/audit events + AP hostapd client lifecycle.
+    // (STA-TRACKER and DHCP live in wifi_auth_events / dhcp_leases and are
+    // merged into the Internal events API at read time.)
+    const ie = extractInternalEvent(parsed);
+    if (ie) {
+      try {
+        insertInternalEvent.run({ syslog_id: info.lastInsertRowid, ...ie });
+        invalidateBucketCache();
+      } catch { /* internal-event parsing is best-effort */ }
     }
 
     if (wsClients.size) {

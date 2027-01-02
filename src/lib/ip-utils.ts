@@ -46,6 +46,8 @@ export type IpInfo = {
   isp?: string;
   abuseScore?: number;
   abuseReports?: number;
+  /** Local blocklist feed ids that flag this IP (reported separately from abuseScore). */
+  threatFeeds?: string[];
 };
 
 /** Threat tier derived from AbuseIPDB confidence score (0..100). */

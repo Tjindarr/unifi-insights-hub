@@ -256,6 +256,78 @@ export function useFirewall(opts: { kind?: "internal" | "firewall"; limit?: numb
   return { data: normalized, isLive, loading };
 }
 
+// Internal events: merged Wi-Fi / CEF / hostapd / STA-tracker / DHCP feed.
+// Backed by /api/internal/events; normalized to the FirewallEvent shape so the
+// Internal page and Overview can render them with the existing helpers.
+type InternalApiRow = {
+  id: string; time: number; host: string | null; source: string; category: string;
+  event_type: string; outcome: string | null;
+  client_mac: string | null; client_ip: string | null; client_name: string | null;
+  vap: string | null; rssi: number | null; reason: string | null; raw_json: string | null;
+};
+
+function normInternal(rows: InternalApiRow[], macToName: Map<string, string>): FirewallEvent[] {
+  return rows.map((r) => {
+    let raw: Record<string, unknown> = {};
+    try { raw = r.raw_json ? JSON.parse(r.raw_json) : {}; } catch { /* */ }
+    const macKey = r.client_mac?.toLowerCase();
+    const severity: Severity = r.outcome === "failure" ? "warn" : "info";
+    return {
+      id: r.id,
+      time: new Date(r.time).toISOString(),
+      rule: r.event_type,
+      action: (r.outcome ?? "info") as FirewallEvent["action"],
+      eventType: r.event_type,
+      messageType: r.source,
+      clientMac: r.client_mac ?? undefined,
+      clientName: r.client_name ?? (macKey ? macToName.get(macKey) : undefined),
+      clientIp: r.client_ip ?? undefined,
+      vap: r.vap ?? undefined,
+      rssi: r.rssi ?? undefined,
+      reason: r.reason ?? undefined,
+      severity,
+      raw,
+    };
+  });
+}
+
+export function useInternalEvents(opts: { limit?: number; since?: number; until?: number; paused?: boolean } = {}): Live<FirewallEvent[]> {
+  const { data: clients } = useClients({ paused: opts.paused });
+  const { data: cachedNames } = useClientNames({ paused: opts.paused });
+  const limit = opts.limit ?? 500;
+  const qs = new URLSearchParams();
+  qs.set("limit", String(limit));
+  if (opts.since != null) qs.set("since", String(opts.since));
+  if (opts.until != null) qs.set("until", String(opts.until));
+  const key = `internal-events?${qs.toString()}`;
+  const { data, isLive, loading } = useLive<InternalApiRow[] | FirewallEvent[]>(
+    key,
+    () => getJson<InternalApiRow[]>(`/api/internal/events?${qs.toString()}`),
+    mockFw as unknown as InternalApiRow[],
+    opts.paused ? false : 10_000,
+  );
+
+  const macToName = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const [mac, info] of Object.entries(cachedNames.names)) {
+      if (mac && info?.name) m.set(mac.toLowerCase(), info.name);
+    }
+    for (const c of clients) {
+      if (!c.mac) continue;
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const anyC = c as any;
+      const name =
+        anyC.alias || anyC.name || anyC.hostname || anyC.dhcp_hostname ||
+        anyC.dhcpHostname || anyC.dns || anyC.fingerprint?.name || null;
+      if (name) m.set(String(c.mac).toLowerCase(), String(name));
+    }
+    return m;
+  }, [clients, cachedNames]);
+
+  const normalized = isLive ? normInternal(data as InternalApiRow[], macToName) : (data as FirewallEvent[]);
+  return { data: normalized, isLive, loading };
+}
+
 // Bucket sizing for time-range driven charts.
 import type { TimeRangeKey } from "./ui-store";
 
