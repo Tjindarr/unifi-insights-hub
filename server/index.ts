@@ -41,6 +41,7 @@ import { makeAuth } from "./auth.ts";
 import { registerApi } from "./api/routes.ts";
 import { ConfigStore } from "./config.ts";
 import { ThreatFeedManager } from "./threat/feeds.ts";
+import { FirewallLogExporter } from "./export/firewall-log.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const env = (k: string, fallback?: string) => process.env[k] ?? fallback;
@@ -186,6 +187,15 @@ config.onChange((cfg) => unifi.apply(cfg.unifi));
 const threatFeeds = new ThreatFeedManager(db, config);
 threatFeeds.start();
 
+// ---- JSONL export of enriched firewall events (opt-in) ----
+const exporter = new FirewallLogExporter({
+  db,
+  getConfig: () => config.get().logExport,
+  threatFeeds,
+  logger: { info: (m) => console.log(m), warn: (m) => console.warn(m) },
+});
+exporter.start();
+
 // ---- Retention / cleanup ----
 // Three layered policies, all set in the UI and stored in /data/config.json:
 //   1. retentionDays         — drop syslog rows older than N days
@@ -274,6 +284,7 @@ await registerApi(app, {
   unifi,
   retention: { state: retention, run: runRetention },
   threatFeeds,
+  exporter,
   disableAuth: DISABLE_AUTH,
 });
 
@@ -328,6 +339,7 @@ async function shutdown(signal: string) {
   console.log(`[shutdown] received ${signal}, closing cleanly...`);
   if (initialRetentionTimer) clearTimeout(initialRetentionTimer);
   if (retentionTimer) clearInterval(retentionTimer);
+  exporter.stop();
   unifi.stop();
   try { udp.close(); } catch { /* ignore */ }
   try { await app.close(); } catch { /* ignore */ }

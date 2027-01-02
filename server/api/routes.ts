@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { FastifyInstance } from "fastify";
+import { basename, resolve as resolvePath } from "node:path";
 
 import {
   dbStats,
@@ -17,6 +18,7 @@ import type { makeAuth } from "../auth.ts";
 import type { ConfigStore } from "../config.ts";
 import { UnifiManager } from "../unifi/manager.ts";
 import type { ThreatFeedManager } from "../threat/feeds.ts";
+import type { FirewallLogExporter } from "../export/firewall-log.ts";
 
 type RetentionState = {
   last: null | {
@@ -37,6 +39,7 @@ type Deps = {
   unifi: UnifiManager;
   retention: { state: RetentionState; run: () => void };
   threatFeeds: ThreatFeedManager;
+  exporter: FirewallLogExporter;
   disableAuth?: boolean;
 };
 
@@ -77,7 +80,7 @@ function getSessionMaxAgeSec(): number {
 
 export async function registerApi(
   app: FastifyInstance,
-  { db, auth, config, unifi, retention, threatFeeds, disableAuth = false }: Deps,
+  { db, auth, config, unifi, retention, threatFeeds, exporter, disableAuth = false }: Deps,
 ) {
   // ---- auth ----
   app.post<{ Body: { username: string; password: string } }>("/api/login", async (req, reply) => {
@@ -209,6 +212,17 @@ export async function registerApi(
         checkOnMiss: boolean;
       }>;
       syslog?: Partial<{ tzOffsetMinutes: number; useArrivalTime: boolean }>;
+      logExport?: Partial<{
+        enabled: boolean;
+        dir: string;
+        fileName: string;
+        actions: string[];
+        directions: string[];
+        minThreatScore: number;
+        maxFileMb: number;
+        maxFiles: number;
+        retentionDays: number;
+      }>;
     };
   }>("/api/settings", async (req, reply) => {
     const body = req.body ?? {};
@@ -273,7 +287,31 @@ export async function registerApi(
       s.useArrivalTime = !!s.useArrivalTime;
       patch.syslog = s;
     }
-    if (!patch.unifi && !patch.retention && !patch.noiseFilter && !patch.threatIntel && !patch.syslog) {
+    if (body.logExport) {
+      const e = { ...current.logExport, ...body.logExport };
+      const clamp = (n: number, min: number, max: number) =>
+        Math.min(max, Math.max(min, Math.floor(Number(n) || 0)));
+      // The exporter may only write inside the /data volume.
+      const dirInput = resolvePath(String(e.dir || "/data/logs"));
+      e.dir = dirInput === "/data" || dirInput.startsWith("/data/") ? dirInput : "/data/logs";
+      const fileInput = basename(String(e.fileName || "firewall-events.jsonl").trim());
+      e.fileName = fileInput && fileInput !== "." && fileInput !== ".." ? fileInput.slice(0, 120) : "firewall-events.jsonl";
+      const knownActions = new Set(["allow", "deny", "reject", "success", "failure"]);
+      const knownDirections = new Set(["inbound", "outbound", "internal", "unknown"]);
+      e.actions = Array.isArray(e.actions)
+        ? Array.from(new Set(e.actions.map((s) => String(s).toLowerCase()).filter((a) => knownActions.has(a))))
+        : [];
+      e.directions = Array.isArray(e.directions)
+        ? Array.from(new Set(e.directions.map((s) => String(s).toLowerCase()).filter((d) => knownDirections.has(d))))
+        : [];
+      e.enabled = !!e.enabled;
+      e.minThreatScore = clamp(e.minThreatScore, 0, 100);
+      e.maxFileMb = clamp(e.maxFileMb, 1, 1024);
+      e.maxFiles = clamp(e.maxFiles, 1, 100);
+      e.retentionDays = clamp(e.retentionDays, 0, 3650);
+      patch.logExport = e;
+    }
+    if (!patch.unifi && !patch.retention && !patch.noiseFilter && !patch.threatIntel && !patch.syslog && !patch.logExport) {
       return reply.code(400).send({ ok: false, error: "no changes" });
     }
     config.update(patch);
@@ -667,22 +705,13 @@ export async function registerApi(
       if (now - geoAt > GEO_TTL_MS) needGeo.push(ip);
 
       // Local threat-feed match takes precedence over the API. If the IP is
-      // in any blocklist we mark it as high-confidence and skip the /check
-      // call entirely, which protects the AbuseIPDB free-tier quota.
+      // in any blocklist we skip the /check call entirely, which protects the
+      // AbuseIPDB free-tier quota. The feed hit is reported as `threatFeeds`
+      // on its own: it must NOT be written into abuse_score, or the cache
+      // would carry a fabricated 100% AbuseIPDB confidence forever.
       const feeds = threatFeeds.lookup(ip);
       if (feeds && feeds.length) {
-        out[ip] = {
-          ...out[ip],
-          threatFeeds: feeds,
-          abuseScore: Math.max(out[ip].abuseScore ?? 0, 100),
-        };
-        // Persist as a cache hit so future requests don't re-spend lookups.
-        upsertAbuse.run({
-          ip,
-          score: Math.max(row?.abuse_score ?? 0, 100),
-          reports: row?.abuse_reports ?? null,
-          at: now,
-        });
+        out[ip] = { ...out[ip], threatFeeds: feeds };
         continue;
       }
 
@@ -801,6 +830,15 @@ export async function registerApi(
     const result = await threatFeeds.refreshDue();
     return { ok: true, ...result, feeds: threatFeeds.status() };
   });
+
+  // ---- JSONL firewall-event export status ---------------------------------
+  // Read-only view of the exporter: where it writes, what it has written and
+  // the current + rotated files on disk. Settings live under /api/settings.
+  app.get("/api/export/status", async () => ({
+    ok: true,
+    ...exporter.status(),
+    config: config.get().logExport,
+  }));
 
   app.post<{ Params: { source: string } }>(
     "/api/threat-feeds/refresh/:source",

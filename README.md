@@ -31,6 +31,7 @@ volume — and nothing else.
 - [UniFi API (optional, read-only)](#unifi-api-optional-read-only)
 - [Threat intelligence](#threat-intelligence)
 - [Retention & cleanup](#retention--cleanup)
+- [JSONL firewall export](#jsonl-firewall-export)
 - [Environment variables](#environment-variables)
 - [Updating](#updating)
 - [Development](#development)
@@ -59,6 +60,9 @@ volume — and nothing else.
   IP/CIDR feeds (FireHOL, Spamhaus) matched in SQLite.
 - **Retention** — by age, by firewall-age, and by hard DB size cap, with
   scheduled `VACUUM`.
+- **JSONL export** — optional one-JSON-object-per-line log of enriched
+  firewall events for CrowdSec / Wazuh / Graylog, with action, direction and
+  minimum-threat-score filters plus size/age rotation.
 - **Parsing health** — counts of accepted / rejected / TZ-skewed / CEF-failed
   events over time so you notice when something stops parsing.
 - **Auth** — session cookie, forced password change on first login.
@@ -255,6 +259,94 @@ Cleanup runs every `intervalMin` (default 60). `VACUUM` runs every
 filesystem. A **Run cleanup now** button lives in Settings and at
 `POST /api/retention/run`.
 
+## JSONL firewall export
+
+Optional, off by default. When enabled (Settings → **Firewall event log
+export**), FireSight tails `firewall_events` and appends one JSON object per
+line to `/data/logs/firewall-events.jsonl` for external tools such as CrowdSec,
+Wazuh or Graylog. It is passive and local: no blocking, no external calls at
+export time, and no AbuseIPDB quota is spent — threat fields come from the
+local blocklist cache and already-cached scores.
+
+```json
+{
+  "schema": "firesight.firewall-event.v1",
+  "event_id": 4211,
+  "ts": 1798884248000,
+  "time": "2027-01-02T10:04:08.000Z",
+  "action": "deny",
+  "direction": "inbound",
+  "rule": "Block All Traffic",
+  "rule_tag": "WAN_LOCAL",
+  "src_ip": "162.219.178.250",
+  "src_port": 24314,
+  "dst_ip": "83.253.187.68",
+  "dst_port": 23,
+  "proto": "TCP",
+  "src_zone": "wan",
+  "dst_zone": "router",
+  "src_interface": "eth3",
+  "dst_interface": null,
+  "client_mac": null,
+  "client_name": null,
+  "event_type": null,
+  "message_type": null,
+  "reason": null,
+  "threat": {
+    "level": "high",
+    "score": 100,
+    "external_ip": "162.219.178.250",
+    "abuseipdb_confidence": null,
+    "abuseipdb_reports": null,
+    "sources": ["firehol_level1"],
+    "feed_sources": ["firehol_level1"]
+  }
+}
+```
+
+Field notes:
+
+| Field | Meaning |
+| --- | --- |
+| `direction` | `inbound` / `outbound` / `internal` / `unknown`, from the rule chain (e.g. `WAN_LOCAL` → inbound), explicit CEF zones, or address heuristics |
+| `src_zone` / `dst_zone` | Verbatim UniFi zones for Network 10.x CEF events (e.g. `IoT` → `External`); for classic iptables logs derived from the chain (`wan` → `router`, `lan` → `wan`, …) |
+| `rule_tag` | Chain / numeric rule tag (`WAN_LOCAL`), while `rule` is the friendly rule name |
+| `threat.score` | 0–100; 100 for a local blocklist hit, otherwise the cached AbuseIPDB confidence, `null` when no data |
+| `threat.abuseipdb_confidence` | Real cached AbuseIPDB confidence only — a blocklist hit is never written here as a fake 100 |
+| `threat.feed_sources` / `threat.sources` | Which local feeds flagged the external IP, and the combined list of intel sources |
+
+Filters live in Settings and are saved in `/data/config.json`:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch |
+| `dir` / `fileName` | `/data/logs` / `firewall-events.jsonl` | Output location (must be under `/data`) |
+| `actions` | `[]` (all) | Include only these actions, e.g. `["deny","reject"]` |
+| `directions` | `[]` (all) | Include only these directions, e.g. `["inbound"]` |
+| `minThreatScore` | `0` | Drop events with an unknown score or one below this value |
+| `maxFileMb` | `10` | Rotate when the next line would exceed this size |
+| `maxFiles` | `5` | Total files kept (current + `.1`, `.2`, …) |
+| `retentionDays` | `30` | Delete rotated files older than this (`0` = keep forever) |
+
+The exporter keeps its cursor in `/data/logs/.firesight-export-cursor.json`,
+so restarts resume without gaps or duplicates; while the export is disabled
+the cursor still advances, so re-enabling only exports new events. Status is
+visible in Settings and at `GET /api/export/status`.
+
+CrowdSec example (file acquisition):
+
+```yaml
+filenames:
+  - /var/log/firesight/firewall-events.jsonl
+labels:
+  type: firesight
+```
+
+The threat fields only reflect data FireSight already has: enable the offline
+feeds (and optionally view the Firewall page or configure AbuseIPDB) to
+populate them. Events for IPs with no cached data still export, with
+`threat.level = "unknown"`.
+
 ## Environment variables
 
 Almost everything is configurable from the UI and persisted in
@@ -276,6 +368,13 @@ Almost everything is configurable from the UI and persisted in
 | `RETENTION_MAX_DB_MB` | `2048` | Seed hard cap on DB size |
 | `RETENTION_INTERVAL_MIN` | `60` | Seed cleanup interval |
 | `RETENTION_VACUUM_HOURS` | `24` | Seed VACUUM interval |
+| `LOG_EXPORT_ENABLED` | `false` | Seed JSONL export switch |
+| `LOG_EXPORT_DIR` | `/data/logs` | Seed export directory (under `/data`) |
+| `LOG_EXPORT_FILE` | `firewall-events.jsonl` | Seed export file name |
+| `LOG_EXPORT_MIN_THREAT` | `0` | Seed minimum threat score filter |
+| `LOG_EXPORT_MAX_FILE_MB` | `10` | Seed rotation size |
+| `LOG_EXPORT_MAX_FILES` | `5` | Seed kept file count |
+| `LOG_EXPORT_RETENTION_DAYS` | `30` | Seed rotated-file age limit |
 
 ## Container image & releases
 

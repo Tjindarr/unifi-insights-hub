@@ -57,6 +57,16 @@ export function threatTier(score?: number): "unknown" | "clean" | "low" | "mediu
   return "clean";
 }
 
+/**
+ * Effective threat tier for an IP, used for display and filtering. A local
+ * blocklist hit counts as high on its own, even when AbuseIPDB has no
+ * confidence score (feed matches are never written as a fake 100% score).
+ */
+export function ipThreatTier(info?: Pick<IpInfo, "abuseScore" | "threatFeeds">): ReturnType<typeof threatTier> {
+  if (info?.threatFeeds?.length) return "high";
+  return threatTier(info?.abuseScore);
+}
+
 export function useIpInfo(ips: string[]) {
   const sorted = Array.from(new Set(ips.filter(Boolean))).sort();
   const key = sorted.join(",");
