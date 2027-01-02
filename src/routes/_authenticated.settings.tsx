@@ -35,6 +35,8 @@ type Settings = {
     checkOnMiss?: boolean;
     autoEnrich?: boolean;
     autoEnrichMaxPerHour?: number;
+    cacheTtlDays?: number;
+    checkBlockPerDay?: number;
   };
   syslog?: { tzOffsetMinutes: number; useArrivalTime: boolean };
   logExport?: LogExportSettings;
@@ -117,6 +119,8 @@ function SettingsPage() {
   const [checkOnMiss, setCheckOnMiss] = useState(true);
   const [autoEnrich, setAutoEnrich] = useState(true);
   const [autoEnrichMax, setAutoEnrichMax] = useState(40);
+  const [cacheTtlDays, setCacheTtlDays] = useState(30);
+  const [checkBlockPerDay, setCheckBlockPerDay] = useState(100);
   const [enrichStatus, setEnrichStatus] = useState<{
     enabled: boolean;
     abuseEnabled: boolean;
@@ -129,6 +133,11 @@ function SettingsPage() {
     lastError: string | null;
     totalGeo: number;
     totalAbuse: number;
+    cacheTtlDays?: number;
+    checkBlockPerDay?: number;
+    checkBlockUnsupported?: boolean;
+    checkQuota?: { limit: number | null; remaining: number | null; resetAt: number | null; retryAt: number | null; lastError: string | null };
+    blockQuota?: { limit: number | null; remaining: number | null; resetAt: number | null; retryAt: number | null; lastError: string | null };
   } | null>(null);
   const [syslogForm, setSyslogForm] = useState<{ tzOffsetMinutes: number; useArrivalTime: boolean }>({
     tzOffsetMinutes: 0, useArrivalTime: false,
@@ -203,6 +212,8 @@ function SettingsPage() {
         if (s.threatIntel?.checkOnMiss != null) setCheckOnMiss(!!s.threatIntel.checkOnMiss);
         if (s.threatIntel?.autoEnrich != null) setAutoEnrich(!!s.threatIntel.autoEnrich);
         if (s.threatIntel?.autoEnrichMaxPerHour != null) setAutoEnrichMax(Number(s.threatIntel.autoEnrichMaxPerHour) || 0);
+        if (s.threatIntel?.cacheTtlDays != null) setCacheTtlDays(Number(s.threatIntel.cacheTtlDays) || 30);
+        if (s.threatIntel?.checkBlockPerDay != null) setCheckBlockPerDay(Number(s.threatIntel.checkBlockPerDay) || 0);
         if (s.syslog) {
           setSyslogForm({
             tzOffsetMinutes: Number(s.syslog.tzOffsetMinutes) || 0,
@@ -447,6 +458,14 @@ function SettingsPage() {
 
   async function saveAutoEnrichMax() {
     await updateThreatSettings({ autoEnrichMaxPerHour: Number(autoEnrichMax) });
+  }
+
+  async function saveCacheTtlDays() {
+    await updateThreatSettings({ cacheTtlDays: Number(cacheTtlDays) });
+  }
+
+  async function saveCheckBlockPerDay() {
+    await updateThreatSettings({ checkBlockPerDay: Number(checkBlockPerDay) });
   }
 
   async function refreshFeed(id: string) {
@@ -771,9 +790,11 @@ function SettingsPage() {
           </div>
 
           <p className="mt-3 text-[11px] text-muted-foreground">
-            Per-IP <code className="font-mono">/check</code> results are cached for 7 days in
-            <code className="font-mono"> /data/unifi.db</code>, and the local threat feeds below
-            short-circuit most lookups before they spend any quota.
+            Lookup results are cached in <code className="font-mono">/data/unifi.db</code> for{" "}
+            {cacheTtlDays} days, and the local threat feeds below short-circuit most lookups
+            before they spend any quota. While background enrichment is on, the Firewall page
+            only reads cached values (plus free GeoIP) and never spends AbuseIPDB{" "}
+            <code className="font-mono">/check</code> quota.
           </p>
 
           <div className="mt-4 border-t border-border pt-3">
@@ -787,20 +808,48 @@ function SettingsPage() {
                 Auto-enrich new external IPs in the background
               </label>
             </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-muted-foreground">Max AbuseIPDB lookups / hour</span>
-              <input
-                className="input w-20"
-                type="number"
-                min={0}
-                max={1000}
-                value={autoEnrichMax}
-                onChange={(e) => setAutoEnrichMax(Number(e.target.value))}
-                onBlur={saveAutoEnrichMax}
-              />
-              <span className="text-[10px] text-muted-foreground">
-                (free tier ≈ 41/h; local feeds never spend a lookup)
+            <div className="mt-2 flex flex-wrap items-center gap-4 text-xs">
+              <span className="flex items-center gap-2">
+                <span className="text-muted-foreground">Max /check lookups per hour</span>
+                <input
+                  className="input w-20"
+                  type="number"
+                  min={0}
+                  max={1000}
+                  value={autoEnrichMax}
+                  onChange={(e) => setAutoEnrichMax(Number(e.target.value))}
+                  onBlur={saveAutoEnrichMax}
+                />
               </span>
+              <span className="flex items-center gap-2">
+                <span className="text-muted-foreground">Cache TTL (days)</span>
+                <input
+                  className="input w-20"
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={cacheTtlDays}
+                  onChange={(e) => setCacheTtlDays(Number(e.target.value))}
+                  onBlur={saveCacheTtlDays}
+                />
+              </span>
+              <span className="flex items-center gap-2">
+                <span className="text-muted-foreground">/check-block calls per day</span>
+                <input
+                  className="input w-20"
+                  type="number"
+                  min={0}
+                  max={5000}
+                  value={checkBlockPerDay}
+                  onChange={(e) => setCheckBlockPerDay(Number(e.target.value))}
+                  onBlur={saveCheckBlockPerDay}
+                />
+              </span>
+            </div>
+            <div className="mt-1 text-[10px] text-muted-foreground">
+              Only blocked external sources are sent to AbuseIPDB (allowed destinations get
+              GeoIP only), highest hit counts first. Free tier: 1,000 /check/day and 100
+              /check-block/day (one per /24 with 2+ queued IPs).
             </div>
             {enrichStatus && (
               <div className="mt-2 text-[11px] text-muted-foreground font-mono">
@@ -811,6 +860,11 @@ function SettingsPage() {
                 {enrichStatus.lookupsLastHour}/{enrichStatus.maxPerHour} lookups in last hour
                 {" · last run "}
                 {enrichStatus.lastRunAt ? formatDateTime(enrichStatus.lastRunAt) : "never"}
+                {" · /check left "}
+                {enrichStatus.checkQuota?.remaining ?? "?"}/{enrichStatus.checkQuota?.limit ?? 1000}
+                {" · /check-block left "}
+                {enrichStatus.blockQuota?.remaining ?? "?"}/{enrichStatus.blockQuota?.limit ?? (enrichStatus.checkBlockPerDay ?? 100)}
+                {enrichStatus.checkBlockUnsupported ? " · check-block unsupported" : ""}
                 {enrichStatus.quotaExhausted ? " · AbuseIPDB quota exhausted" : ""}
                 {enrichStatus.lastError ? ` · error: ${enrichStatus.lastError}` : ""}
               </div>
@@ -836,7 +890,9 @@ function SettingsPage() {
           <p className="text-xs text-muted-foreground mt-1">
             Public IP / CIDR blocklists are downloaded on a 24 h cycle and stored locally.
             The Firewall page consults this cache first, so AbuseIPDB <code className="font-mono">/check</code>{" "}
-            quota is only spent on IPs that no feed has heard of.
+            quota is only spent on blocked IPs that no feed has heard of. IPsum (aggregated
+            from many public lists, no API key) is enabled by default at level 4; levels 3
+            and 5 are selectable below.
           </p>
 
           <label className="mt-3 flex items-center gap-2 text-xs">

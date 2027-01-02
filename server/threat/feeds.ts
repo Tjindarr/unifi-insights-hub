@@ -93,6 +93,30 @@ export const FEEDS: FeedDef[] = [
     intervalHours: 24,
     fetch: () => getText("https://cinsscore.com/list/ci-badguys.txt"),
   },
+  {
+    id: "ipsum_level4",
+    name: "IPsum level 4",
+    description: "Aggregated blocklist — IPs seen in 4+ public blocklists. Good precision/volume balance; no API key.",
+    defaultEnabled: true,
+    intervalHours: 24,
+    fetch: () => getText("https://raw.githubusercontent.com/stamparm/ipsum/master/levels/4.txt"),
+  },
+  {
+    id: "ipsum_level5",
+    name: "IPsum level 5",
+    description: "Aggregated blocklist — IPs seen in 5+ blocklists. More conservative than level 4.",
+    defaultEnabled: false,
+    intervalHours: 24,
+    fetch: () => getText("https://raw.githubusercontent.com/stamparm/ipsum/master/levels/5.txt"),
+  },
+  {
+    id: "ipsum_level3",
+    name: "IPsum level 3",
+    description: "Aggregated blocklist — IPs seen in 3+ blocklists. Higher coverage, more false positives.",
+    defaultEnabled: false,
+    intervalHours: 24,
+    fetch: () => getText("https://raw.githubusercontent.com/stamparm/ipsum/master/levels/3.txt"),
+  },
 ];
 
 export function feedDefaults(): Record<string, boolean> {
