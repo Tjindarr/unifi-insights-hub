@@ -5,6 +5,7 @@ import { ChevronRight, Download, Search } from "lucide-react";
 
 import { PageHeader, SeverityDot } from "@/components/app-shell";
 import { DemoBadge } from "@/components/demo-badge";
+import { ClientDrawer } from "@/components/client-drawer";
 import { Input } from "@/components/ui/input";
 import { useInternalByBucket, useInternalEvents } from "@/lib/live";
 import { TIME_RANGES, useUI, type TimeRangeKey } from "@/lib/ui-store";
@@ -80,6 +81,7 @@ function InternalPage() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [clientDrawer, setClientDrawer] = useState<string | null>(null);
 
   // Custom From / To timespan — when both set and From < To, overrides the
   // global time range and bounds the internal-events query exactly to that window.
@@ -417,7 +419,18 @@ function InternalPage() {
                       </div>
                     </div>
                     <div className="col-span-3 min-w-0">
-                      <div className="font-medium truncate">
+                      <div
+                        className={cn(
+                          "font-medium truncate",
+                          e.clientMac && "cursor-pointer hover:underline hover:text-primary",
+                        )}
+                        onClick={(ev) => {
+                          if (!e.clientMac) return;
+                          ev.stopPropagation();
+                          setClientDrawer(e.clientMac);
+                        }}
+                        title={e.clientMac ? "Open client drilldown" : undefined}
+                      >
                         {e.clientName ?? <span className="text-muted-foreground">unknown</span>}
                       </div>
                       <div className="text-[11px] text-muted-foreground font-mono truncate">
@@ -452,6 +465,7 @@ function InternalPage() {
           </ul>
         </div>
       </div>
+      <ClientDrawer id={clientDrawer} onClose={() => setClientDrawer(null)} />
     </div>
   );
 }

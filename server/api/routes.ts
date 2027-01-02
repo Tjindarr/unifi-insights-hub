@@ -19,6 +19,13 @@ import type { ConfigStore } from "../config.ts";
 import { UnifiManager } from "../unifi/manager.ts";
 import type { ThreatFeedManager } from "../threat/feeds.ts";
 import type { FirewallLogExporter } from "../export/firewall-log.ts";
+import {
+  abuseQuota,
+  abuseQuotaExhausted,
+  markAbuseExhausted,
+} from "../threat/quota.ts";
+import { analytics } from "../db/analytics.ts";
+import type { EnrichmentWorker } from "../threat/enrichment.ts";
 
 type RetentionState = {
   last: null | {
@@ -40,37 +47,9 @@ type Deps = {
   retention: { state: RetentionState; run: () => void };
   threatFeeds: ThreatFeedManager;
   exporter: FirewallLogExporter;
+  enrichment: EnrichmentWorker;
   disableAuth?: boolean;
 };
-
-// ---- AbuseIPDB quota tracking --------------------------------------------
-// When the daily 1000-request quota is exhausted (HTTP 429), back off all
-// /check calls for 30 minutes before retrying. The state is exposed through
-// /api/collector so the top status bar can surface it to the user.
-const ABUSE_BACKOFF_MS = 30 * 60_000;
-const abuseQuota: {
-  exhaustedAt: number | null;
-  retryAt: number | null;
-  lastError: string | null;
-} = { exhaustedAt: null, retryAt: null, lastError: null };
-
-function abuseQuotaExhausted(): boolean {
-  if (!abuseQuota.retryAt) return false;
-  if (Date.now() >= abuseQuota.retryAt) {
-    abuseQuota.exhaustedAt = null;
-    abuseQuota.retryAt = null;
-    abuseQuota.lastError = null;
-    return false;
-  }
-  return true;
-}
-
-function markAbuseExhausted(reason: string) {
-  const now = Date.now();
-  abuseQuota.exhaustedAt = now;
-  abuseQuota.retryAt = now + ABUSE_BACKOFF_MS;
-  abuseQuota.lastError = reason;
-}
 
 function getSessionMaxAgeSec(): number {
   const raw = Number(process.env.SESSION_MAX_AGE_DAYS);
@@ -80,7 +59,7 @@ function getSessionMaxAgeSec(): number {
 
 export async function registerApi(
   app: FastifyInstance,
-  { db, auth, config, unifi, retention, threatFeeds, exporter, disableAuth = false }: Deps,
+  { db, auth, config, unifi, retention, threatFeeds, exporter, enrichment, disableAuth = false }: Deps,
 ) {
   // ---- auth ----
   app.post<{ Body: { username: string; password: string } }>("/api/login", async (req, reply) => {
@@ -210,6 +189,8 @@ export async function registerApi(
         abuseIpdbKey: string;
         feeds: Record<string, boolean>;
         checkOnMiss: boolean;
+        autoEnrich: boolean;
+        autoEnrichMaxPerHour: number;
       }>;
       syslog?: Partial<{ tzOffsetMinutes: number; useArrivalTime: boolean }>;
       logExport?: Partial<{
@@ -222,6 +203,7 @@ export async function registerApi(
         maxFileMb: number;
         maxFiles: number;
         retentionDays: number;
+        collapseDuplicates: boolean;
       }>;
     };
   }>("/api/settings", async (req, reply) => {
@@ -269,6 +251,8 @@ export async function registerApi(
             : String(incoming).trim().slice(0, 256),
         feeds: { ...current.threatIntel.feeds },
         checkOnMiss: current.threatIntel.checkOnMiss,
+        autoEnrich: current.threatIntel.autoEnrich,
+        autoEnrichMaxPerHour: current.threatIntel.autoEnrichMaxPerHour,
       };
       if (body.threatIntel.feeds && typeof body.threatIntel.feeds === "object") {
         for (const [k, v] of Object.entries(body.threatIntel.feeds)) {
@@ -277,6 +261,13 @@ export async function registerApi(
       }
       if (typeof body.threatIntel.checkOnMiss === "boolean") {
         ti.checkOnMiss = body.threatIntel.checkOnMiss;
+      }
+      if (typeof body.threatIntel.autoEnrich === "boolean") {
+        ti.autoEnrich = body.threatIntel.autoEnrich;
+      }
+      if (body.threatIntel.autoEnrichMaxPerHour != null) {
+        const n = Math.floor(Number(body.threatIntel.autoEnrichMaxPerHour) || 0);
+        ti.autoEnrichMaxPerHour = Math.min(1000, Math.max(0, n));
       }
       patch.threatIntel = ti;
     }
@@ -309,6 +300,7 @@ export async function registerApi(
       e.maxFileMb = clamp(e.maxFileMb, 1, 1024);
       e.maxFiles = clamp(e.maxFiles, 1, 100);
       e.retentionDays = clamp(e.retentionDays, 0, 3650);
+      e.collapseDuplicates = e.collapseDuplicates !== false;
       patch.logExport = e;
     }
     if (!patch.unifi && !patch.retention && !patch.noiseFilter && !patch.threatIntel && !patch.syslog && !patch.logExport) {
@@ -856,6 +848,47 @@ export async function registerApi(
     ...exporter.status(),
     config: config.get().logExport,
   }));
+
+  // ---- Background IP enrichment worker status -----------------------------
+  app.get("/api/enrichment/status", async () => ({
+    ok: true,
+    ...enrichment.status(),
+  }));
+
+  // ---- Firewall analytics (top talkers / ports / rules / new sources) ----
+  app.get<{
+    Querystring: { rangeMs?: string; since?: string; until?: string };
+  }>("/api/analytics", async (req) => {
+    const now = Date.now();
+    const until = req.query.until ? Number(req.query.until) : now;
+    const rangeMs = req.query.rangeMs ? Math.max(60_000, Number(req.query.rangeMs)) : 24 * 60 * 60_000;
+    const since = req.query.since ? Number(req.query.since) : until - rangeMs;
+    const result = analytics(db, { since, until });
+    // Attach cached threat/geo info (no outbound API calls here — the
+    // background enrichment worker keeps ip_enrichment warm).
+    const selEnrich = db.prepare(
+      "SELECT cc, country, abuse_score FROM ip_enrichment WHERE ip = ?",
+    );
+    const decorate = <T extends { ip: string }>(row: T): T => {
+      const e = selEnrich.get(row.ip) as
+        | { cc: string | null; country: string | null; abuse_score: number | null }
+        | undefined;
+      return {
+        ...row,
+        cc: e?.cc ?? null,
+        country: e?.country ?? null,
+        abuseScore: e?.abuse_score ?? null,
+        feedSources: threatFeeds.lookup(row.ip) ?? [],
+      };
+    };
+    return {
+      ok: true,
+      ...result,
+      topTalkers: result.topTalkers.map(decorate),
+      repeatOffenders: result.repeatOffenders.map(decorate),
+      newSources: result.newSources.map(decorate),
+    };
+  });
 
   app.post<{ Params: { source: string } }>(
     "/api/threat-feeds/refresh/:source",

@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
-  AlertCircle, Command as CommandIcon, FileText, Flame,
+  AlertCircle, BarChart3, Command as CommandIcon, FileText, Flame,
   LayoutDashboard, LogOut, Radio, ScrollText, Search, Settings,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -13,7 +13,7 @@ import { HealthBanner } from "@/components/health-banner";
 import { CommandPalette } from "@/components/command-palette";
 
 type NavItem = {
-  to: "/" | "/firewall" | "/internal" | "/events" | "/logs" | "/raw" | "/settings";
+  to: "/" | "/analytics" | "/firewall" | "/internal" | "/events" | "/logs" | "/raw" | "/settings";
   label: string;
   icon: typeof LayoutDashboard;
   exact?: boolean;
@@ -22,6 +22,7 @@ type NavItem = {
 
 const nav: NavItem[] = [
   { to: "/",         label: "Overview", icon: LayoutDashboard, exact: true, group: "Monitor" },
+  { to: "/analytics", label: "Analytics", icon: BarChart3,                    group: "Monitor" },
   { to: "/firewall", label: "Firewall", icon: Flame,                         group: "Security" },
   { to: "/internal", label: "Internal", icon: Radio,                         group: "Security" },
   { to: "/events",   label: "Events",   icon: AlertCircle,                   group: "Security" },

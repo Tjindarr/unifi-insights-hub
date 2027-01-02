@@ -87,6 +87,14 @@ async function buildFixture(feedIps: string[] = []): Promise<Fixture> {
       refreshOne: async () => ({}),
     } as never,
     exporter,
+    enrichment: {
+      status: () => ({
+        enabled: true, running: false, abuseEnabled: true, quotaExhausted: false,
+        pendingGeo: 0, pendingAbuse: 0, lookupsLastHour: 0, maxPerHour: 40,
+        lastRunAt: null, lastError: null, totalGeo: 0, totalAbuse: 0,
+      }),
+      tick: async () => ({ geo: 0, abuse: 0 }),
+    } as never,
     disableAuth: true,
   });
   await app.ready();

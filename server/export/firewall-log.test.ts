@@ -371,6 +371,7 @@ describe("FirewallLogExporter", () => {
       maxFileMb: 1,
       maxFiles: 3,
       retentionDays: 0,
+      collapseDuplicates: true,
       ...over,
     };
   }
@@ -490,6 +491,51 @@ describe("FirewallLogExporter", () => {
     const file = join(dir, "firewall-events.jsonl");
     const lines = readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l));
     expect(lines).toHaveLength(2);
+  });
+
+  it("collapses identical per-packet rows into one line with count and kind", () => {
+    const exporter = new FirewallLogExporter({
+      db,
+      getConfig: () => cfg(),
+      threatFeeds: { lookup: () => null },
+      tickMs: 60_000,
+      logger: { info: () => {}, warn: () => {} },
+    });
+    exporter.tick(); // cursor at current end
+    const a = iptablesRow();
+    insertRow(a);
+    insertRow(a);
+    insertRow(a);
+    insertRow(cefRow()); // different kind/fields → its own line
+    expect(exporter.tick()).toBe(2);
+    const lines = readFileSync(join(dir, "firewall-events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(2);
+    const ipt = lines.find((l) => l.kind === "iptables")!;
+    expect(ipt.count).toBe(3);
+    expect(ipt.rule).toBe("Block All Traffic");
+    const cef = lines.find((l) => l.kind === "cef")!;
+    expect(cef.count).toBe(1);
+    expect(cef.action).toBe("allow");
+    expect(exporter.status().collapsed).toBe(2);
+  });
+
+  it("keeps duplicate rows separate when collapseDuplicates is off", () => {
+    const exporter = new FirewallLogExporter({
+      db,
+      getConfig: () => cfg({ collapseDuplicates: false }),
+      threatFeeds: { lookup: () => null },
+      tickMs: 60_000,
+      logger: { info: () => {}, warn: () => {} },
+    });
+    exporter.tick();
+    const row = iptablesRow();
+    insertRow(row);
+    insertRow(row);
+    expect(exporter.tick()).toBe(2);
+    const lines = readFileSync(join(dir, "firewall-events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(2);
+    expect(lines.every((l) => l.count === 1 && l.kind === "iptables")).toBe(true);
+    expect(exporter.status().collapsed).toBe(0);
   });
 
   it("excludes STA-TRACKER association rows from the export", () => {

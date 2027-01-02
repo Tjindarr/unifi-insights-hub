@@ -34,6 +34,15 @@ export type ThreatIntelSettings = {
   feeds: Record<string, boolean>;
   /** When true, fall back to AbuseIPDB /check for IPs not found in any feed. */
   checkOnMiss: boolean;
+  /**
+   * Background enrichment worker: periodically enriches external IPs seen in
+   * firewall_events (GeoIP via ip-api.com, AbuseIPDB /check within a local
+   * hourly budget) so threat data exists without anyone opening the Firewall
+   * page.
+   */
+  autoEnrich: boolean;
+  /** Maximum AbuseIPDB /check lookups the background worker may spend per hour. */
+  autoEnrichMaxPerHour: number;
 };
 
 export type SyslogSettings = {
@@ -67,6 +76,8 @@ export type LogExportSettings = {
   maxFiles: number;
   /** Delete rotated files older than N days (0 = keep forever). */
   retentionDays: number;
+  /** Collapse identical per-packet rows (same second/IP/port/action) into one line with `count`. */
+  collapseDuplicates: boolean;
 };
 
 export type AppConfig = {
@@ -120,6 +131,8 @@ function defaults(): AppConfig {
         cins_army: false,
       },
       checkOnMiss: true,
+      autoEnrich: (env("AUTO_ENRICH", "true") ?? "true") !== "false",
+      autoEnrichMaxPerHour: Math.max(0, num("AUTO_ENRICH_MAX_PER_HOUR", 40)),
     },
     syslog: {
       tzOffsetMinutes: num("SYSLOG_TZ_OFFSET_MIN", 0),
@@ -135,6 +148,7 @@ function defaults(): AppConfig {
       maxFileMb: num("LOG_EXPORT_MAX_FILE_MB", 10),
       maxFiles: num("LOG_EXPORT_MAX_FILES", 5),
       retentionDays: num("LOG_EXPORT_RETENTION_DAYS", 30),
+      collapseDuplicates: (env("LOG_EXPORT_COLLAPSE_DUPLICATES", "true") ?? "true") !== "false",
     },
 
     sessionSecret: env("SESSION_SECRET", "") ?? "",
@@ -207,6 +221,8 @@ export class ConfigStore {
         hasAbuseIpdbKey: !!this.cfg.threatIntel.abuseIpdbKey,
         feeds: { ...this.cfg.threatIntel.feeds },
         checkOnMiss: this.cfg.threatIntel.checkOnMiss,
+        autoEnrich: this.cfg.threatIntel.autoEnrich,
+        autoEnrichMaxPerHour: this.cfg.threatIntel.autoEnrichMaxPerHour,
       },
       syslog: { ...this.cfg.syslog },
       logExport: { ...this.cfg.logExport },

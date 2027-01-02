@@ -45,7 +45,16 @@ volume — and nothing else.
 - **Firewall view** — parsed `[WAN_LOCAL]`, `[LAN_IN]`, … rules, action chips,
   per-row country flag + threat level, red banner on `deny` / `drop` /
   `reject` / `block`, pause/resume so your search view doesn't get yanked
-  out from under you.
+  out from under you. **IPS/IDS alerts** (`UNIFIcategory=Security` +
+  `UNIFIipsSignature`/`UNIFIrisk`) are highlighted with a red row accent, an
+  `IPS` badge, signature/risk summary and a top-of-page alert banner.
+- **Analytics view** — top external sources, repeat offenders, new external
+  sources in the last 24 h, top destination ports and per-rule hit counts over
+  the selected time range, with throttled GeoIP/threat badges.
+- **Client drilldown** — click a client (Firewall, Internal or Overview top
+  clients) to open a side panel with firewall events for that client (by MAC
+  or any known IP), unified Wi-Fi/hostapd/CEF event timeline, DHCP lease
+  history, IP history and live throughput.
 - **Internal view** — Wi-Fi client lifecycle (connect / disconnect / roam / auth
   ok / auth fail), CEF client + admin audit events ("Network Accessed"), DHCP
   leases and STA-TRACKER events merged into one timeline, with a category
@@ -59,7 +68,10 @@ volume — and nothing else.
   internal categories / external-IP threat level, parsing-health widget.
 - **GeoIP & threat enrichment** — `ip-api.com` for country/ASN,
   [AbuseIPDB](https://www.abuseipdb.com/) for reputation, and **offline**
-  IP/CIDR feeds (FireHOL, Spamhaus) matched in SQLite.
+  IP/CIDR feeds (FireHOL, Spamhaus) matched in SQLite. A background worker
+  automatically enriches external IPs seen in `firewall_events` (GeoIP +
+  AbuseIPDB `/check` inside a configurable hourly budget; local feed hits skip
+  AbuseIPDB) so data is warm before you open any page or export.
 - **Retention** — by age, by firewall-age, and by hard DB size cap, with
   scheduled `VACUUM`.
 - **Noise filter** — on by default; ships patterns for known UniFi chatter
@@ -69,7 +81,8 @@ volume — and nothing else.
   in Settings.
 - **JSONL export** — optional one-JSON-object-per-line log of enriched
   firewall events for CrowdSec / Wazuh / Graylog, with action, direction and
-  minimum-threat-score filters plus size/age rotation.
+  minimum-threat-score filters, duplicate-packet collapsing, and size/age
+  rotation.
 - **Parsing health** — counts of accepted / rejected / TZ-skewed / CEF-failed
   events over time so you notice when something stops parsing.
 - **Auth** — session cookie, forced password change on first login.
@@ -278,9 +291,11 @@ local blocklist cache and already-cached scores.
 ```json
 {
   "schema": "firesight.firewall-event.v1",
+  "kind": "iptables",
   "event_id": 4211,
   "ts": 1798884248000,
   "time": "2027-01-02T10:04:08.000Z",
+  "count": 1,
   "action": "deny",
   "direction": "inbound",
   "rule": "Block All Traffic",
@@ -315,6 +330,8 @@ Field notes:
 
 | Field | Meaning |
 | --- | --- |
+| `kind` | `iptables` for classic firewall-syslog rows, `cef` for UniFi Network 10.x CEF zone-firewall events |
+| `count` | Number of identical per-packet rows collapsed into this line (same second + fields); `1` when unique or collapsing is off |
 | `direction` | `inbound` / `outbound` / `internal` / `unknown`, from the rule chain (e.g. `WAN_LOCAL` → inbound), explicit CEF zones, or address heuristics |
 | `src_zone` / `dst_zone` | Verbatim UniFi zones for Network 10.x CEF events (e.g. `IoT` → `External`); for classic iptables logs derived from the chain (`wan` → `router`, `lan` → `wan`, …) |
 | `rule_tag` | Chain / numeric rule tag (`WAN_LOCAL`), while `rule` is the friendly rule name |
@@ -334,6 +351,7 @@ Filters live in Settings and are saved in `/data/config.json`:
 | `maxFileMb` | `10` | Rotate when the next line would exceed this size |
 | `maxFiles` | `5` | Total files kept (current + `.1`, `.2`, …) |
 | `retentionDays` | `30` | Delete rotated files older than this (`0` = keep forever) |
+| `collapseDuplicates` | `true` | Merge identical per-packet rows into one line with `count` |
 
 The exporter keeps its cursor in `/data/logs/.firesight-export-cursor.json`,
 so restarts resume without gaps or duplicates; while the export is disabled
@@ -341,6 +359,12 @@ the cursor still advances, so re-enabling only exports new events. Status is
 visible in Settings and at `GET /api/export/status`. Wi-Fi `STA-TRACKER`
 association rows (which share the `firewall_events` table for legacy reasons)
 are never exported — only real firewall decisions are.
+
+Identical per-packet rows from the same timestamp (same kind/action/direction/
+rule/IPs/ports/proto/zones/MAC) are collapsed into a single line whose `count`
+is the number of rows merged (`event_id` is the first row's id). Disable with
+`collapseDuplicates: false` (or `LOG_EXPORT_COLLAPSE_DUPLICATES=false`) to emit
+one line per packet with `count: 1`.
 
 CrowdSec example (file acquisition):
 
@@ -365,6 +389,21 @@ populate them. Events for IPs with no cached data still export, with
 > lifecycle lines are parsed into `internal_events`; STA-tracker blobs and
 > DHCP leases stay in `wifi_auth_events` / `dhcp_leases` and are merged at read
 > time.
+>
+> **Analytics API**: `GET /api/analytics?rangeMs=...` (or `since`/`until`)
+> returns `totals`, `topTalkers`, `repeatOffenders`, `topPorts`, `topRules` and
+> `newSources` (external first seen within 24 h), decorated with cached
+> `cc`/`country`/`abuseScore` and `feedSources`.
+>
+> **Enrichment worker**: `GET /api/enrichment/status` shows queue sizes,
+> lookups used in the last hour (`autoEnrichMaxPerHour`, default 40), last run
+> and the shared AbuseIPDB quota state. Configure in Settings → Threat
+> intelligence (`autoEnrich`, `autoEnrichMaxPerHour`).
+>
+> **Client drilldown**: `GET /api/clients/:mac/details` now also returns
+> `dhcpLeases`, a unified `wifiEvents` timeline (STA + hostapd + CEF) and
+> `firewallEvents` (matched by MAC or any IP in the client's IP history).
+> Clicking a client in Firewall / Internal / Overview opens the drilldown panel.
 
 ## Environment variables
 
@@ -394,6 +433,9 @@ Almost everything is configurable from the UI and persisted in
 | `LOG_EXPORT_MAX_FILE_MB` | `10` | Seed rotation size |
 | `LOG_EXPORT_MAX_FILES` | `5` | Seed kept file count |
 | `LOG_EXPORT_RETENTION_DAYS` | `30` | Seed rotated-file age limit |
+| `LOG_EXPORT_COLLAPSE_DUPLICATES` | `true` | Seed duplicate-packet collapsing |
+| `AUTO_ENRICH` | `true` | Background enrichment worker on/off (seed) |
+| `AUTO_ENRICH_MAX_PER_HOUR` | `40` | AbuseIPDB `/check` budget per hour for the worker (seed) |
 
 ## Container image & releases
 

@@ -684,3 +684,68 @@ export function useDpi(): Live<DpiResp> {
     byCategory: mockDpiByCategory,
   });
 }
+
+// ---------------------------------------------------------------------------
+// Analytics — top talkers / ports / rules / new sources over a time range
+// ---------------------------------------------------------------------------
+
+export type AnalyticsSourceRow = {
+  ip: string;
+  hits: number;
+  blocked: number;
+  distinctPorts: number;
+  distinctDays: number;
+  firstSeen: number;
+  lastSeen: number;
+  cc?: string | null;
+  country?: string | null;
+  abuseScore?: number | null;
+  feedSources?: string[];
+};
+
+export type AnalyticsNewSource = {
+  ip: string;
+  hits: number;
+  firstSeen: number;
+  lastSeen: number;
+  cc?: string | null;
+  country?: string | null;
+  abuseScore?: number | null;
+  feedSources?: string[];
+};
+
+export type AnalyticsResult = {
+  window: { since: number; until: number };
+  totals: {
+    events: number;
+    blocked: number;
+    externalSources: number;
+    newSources: number;
+    distinctPorts: number;
+  };
+  topTalkers: AnalyticsSourceRow[];
+  repeatOffenders: AnalyticsSourceRow[];
+  topPorts: { port: number; proto: string; hits: number; distinctSources: number }[];
+  topRules: { rule: string; action: string; hits: number; lastSeen: number }[];
+  newSources: AnalyticsNewSource[];
+};
+
+const emptyAnalytics: AnalyticsResult = {
+  window: { since: 0, until: 0 },
+  totals: { events: 0, blocked: 0, externalSources: 0, newSources: 0, distinctPorts: 0 },
+  topTalkers: [],
+  repeatOffenders: [],
+  topPorts: [],
+  topRules: [],
+  newSources: [],
+};
+
+export function useAnalytics(range: TimeRangeKey = "24h"): Live<AnalyticsResult> {
+  const spec = bucketSpecForRange(range);
+  return useLive<AnalyticsResult>(
+    `analytics:${range}`,
+    () => getJson<AnalyticsResult>(`/api/analytics?rangeMs=${spec.windowMs}`),
+    emptyAnalytics,
+    30_000,
+  );
+}

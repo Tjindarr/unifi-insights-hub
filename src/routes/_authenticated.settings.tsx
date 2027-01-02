@@ -33,6 +33,8 @@ type Settings = {
     hasAbuseIpdbKey: boolean;
     feeds?: Record<string, boolean>;
     checkOnMiss?: boolean;
+    autoEnrich?: boolean;
+    autoEnrichMaxPerHour?: number;
   };
   syslog?: { tzOffsetMinutes: number; useArrivalTime: boolean };
   logExport?: LogExportSettings;
@@ -49,6 +51,7 @@ type LogExportSettings = {
   maxFileMb: number;
   maxFiles: number;
   retentionDays: number;
+  collapseDuplicates: boolean;
 };
 
 type ExportFileInfo = { name: string; size: number; mtime: number; rotated: boolean };
@@ -60,6 +63,7 @@ type ExportStatus = {
   cursor: number | null;
   written: number;
   filtered: number;
+  collapsed: number;
   rotated: number;
   lastWriteAt: number | null;
   lastTickAt: number | null;
@@ -111,6 +115,21 @@ function SettingsPage() {
   const [threatMsg, setThreatMsg] = useState<string | null>(null);
   const [feeds, setFeeds] = useState<FeedStatus[]>([]);
   const [checkOnMiss, setCheckOnMiss] = useState(true);
+  const [autoEnrich, setAutoEnrich] = useState(true);
+  const [autoEnrichMax, setAutoEnrichMax] = useState(40);
+  const [enrichStatus, setEnrichStatus] = useState<{
+    enabled: boolean;
+    abuseEnabled: boolean;
+    quotaExhausted: boolean;
+    pendingGeo: number;
+    pendingAbuse: number;
+    lookupsLastHour: number;
+    maxPerHour: number;
+    lastRunAt: number | null;
+    lastError: string | null;
+    totalGeo: number;
+    totalAbuse: number;
+  } | null>(null);
   const [syslogForm, setSyslogForm] = useState<{ tzOffsetMinutes: number; useArrivalTime: boolean }>({
     tzOffsetMinutes: 0, useArrivalTime: false,
   });
@@ -119,7 +138,7 @@ function SettingsPage() {
   const [logForm, setLogForm] = useState<LogExportSettings>({
     enabled: false, dir: "/data/logs", fileName: "firewall-events.jsonl",
     actions: [], directions: [], minThreatScore: 0,
-    maxFileMb: 10, maxFiles: 5, retentionDays: 30,
+    maxFileMb: 10, maxFiles: 5, retentionDays: 30, collapseDuplicates: true,
   });
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   const [savingLog, setSavingLog] = useState(false);
@@ -149,6 +168,13 @@ function SettingsPage() {
     } catch { /* preview mode */ }
   }
 
+  async function loadEnrichStatus() {
+    try {
+      const s = await apiFetch("/api/enrichment/status").then((x) => (x.ok ? x.json() : null));
+      if (s) setEnrichStatus(s);
+    } catch { /* preview mode */ }
+  }
+
   async function load() {
     try {
       const [s, r] = await Promise.all([
@@ -175,6 +201,8 @@ function SettingsPage() {
         // Threat-intel form: never receive the saved key — only whether one exists.
         setThreatForm({ abuseIpdbKey: "" });
         if (s.threatIntel?.checkOnMiss != null) setCheckOnMiss(!!s.threatIntel.checkOnMiss);
+        if (s.threatIntel?.autoEnrich != null) setAutoEnrich(!!s.threatIntel.autoEnrich);
+        if (s.threatIntel?.autoEnrichMaxPerHour != null) setAutoEnrichMax(Number(s.threatIntel.autoEnrichMaxPerHour) || 0);
         if (s.syslog) {
           setSyslogForm({
             tzOffsetMinutes: Number(s.syslog.tzOffsetMinutes) || 0,
@@ -192,6 +220,7 @@ function SettingsPage() {
             maxFileMb: Number(s.logExport.maxFileMb) || 10,
             maxFiles: Number(s.logExport.maxFiles) || 5,
             retentionDays: Number(s.logExport.retentionDays) || 0,
+            collapseDuplicates: s.logExport.collapseDuplicates !== false,
           });
         }
       }
@@ -199,11 +228,12 @@ function SettingsPage() {
     } catch { /* preview mode */ }
     await loadFeeds();
     await loadExportStatus();
+    await loadEnrichStatus();
   }
   useEffect(() => { load(); }, []);
   useEffect(() => {
-    // Light polling so "events written" and rotation counts stay live.
-    const t = setInterval(() => { void loadExportStatus(); }, 5000);
+    // Light polling so export/enrichment status stays live.
+    const t = setInterval(() => { void loadExportStatus(); void loadEnrichStatus(); }, 5000);
     return () => clearInterval(t);
   }, []);
 
@@ -396,6 +426,27 @@ function SettingsPage() {
       });
       if (r.ok) setSettings((await r.json()) as Settings);
     } catch { /* ignore */ }
+  }
+
+  async function updateThreatSettings(patch: Record<string, unknown>) {
+    try {
+      const r = await apiFetch("/api/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ threatIntel: patch }),
+      });
+      if (r.ok) setSettings((await r.json()) as Settings);
+      await loadEnrichStatus();
+    } catch { /* ignore */ }
+  }
+
+  async function toggleAutoEnrich(v: boolean) {
+    setAutoEnrich(v);
+    await updateThreatSettings({ autoEnrich: v });
+  }
+
+  async function saveAutoEnrichMax() {
+    await updateThreatSettings({ autoEnrichMaxPerHour: Number(autoEnrichMax) });
   }
 
   async function refreshFeed(id: string) {
@@ -724,6 +775,47 @@ function SettingsPage() {
             <code className="font-mono"> /data/unifi.db</code>, and the local threat feeds below
             short-circuit most lookups before they spend any quota.
           </p>
+
+          <div className="mt-4 border-t border-border pt-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={autoEnrich}
+                  onChange={(e) => toggleAutoEnrich(e.target.checked)}
+                />
+                Auto-enrich new external IPs in the background
+              </label>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-muted-foreground">Max AbuseIPDB lookups / hour</span>
+              <input
+                className="input w-20"
+                type="number"
+                min={0}
+                max={1000}
+                value={autoEnrichMax}
+                onChange={(e) => setAutoEnrichMax(Number(e.target.value))}
+                onBlur={saveAutoEnrichMax}
+              />
+              <span className="text-[10px] text-muted-foreground">
+                (free tier ≈ 41/h; local feeds never spend a lookup)
+              </span>
+            </div>
+            {enrichStatus && (
+              <div className="mt-2 text-[11px] text-muted-foreground font-mono">
+                {enrichStatus.enabled ? "running" : "disabled"}
+                {" · queue "}
+                {enrichStatus.pendingGeo} geo / {enrichStatus.pendingAbuse} abuse
+                {" · "}
+                {enrichStatus.lookupsLastHour}/{enrichStatus.maxPerHour} lookups in last hour
+                {" · last run "}
+                {enrichStatus.lastRunAt ? formatDateTime(enrichStatus.lastRunAt) : "never"}
+                {enrichStatus.quotaExhausted ? " · AbuseIPDB quota exhausted" : ""}
+                {enrichStatus.lastError ? ` · error: ${enrichStatus.lastError}` : ""}
+              </div>
+            )}
+          </div>
         </section>
 
         {/* ---- Offline threat feeds ---- */}
@@ -885,6 +977,11 @@ function SettingsPage() {
                 onChange={(e) => setLogForm((f) => ({ ...f, enabled: e.target.checked }))} />
               Enable JSONL export
             </label>
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={logForm.collapseDuplicates}
+                onChange={(e) => setLogForm((f) => ({ ...f, collapseDuplicates: e.target.checked }))} />
+              Collapse duplicate packets (one line with <code className="font-mono">count</code>)
+            </label>
           </div>
 
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -937,7 +1034,7 @@ function SettingsPage() {
               <Stat
                 label="Events written"
                 value={exportStatus.written.toLocaleString()}
-                sub={`${exportStatus.filtered.toLocaleString()} filtered out`}
+                sub={`${exportStatus.filtered.toLocaleString()} filtered · ${(exportStatus.collapsed ?? 0).toLocaleString()} collapsed`}
               />
               <Stat
                 label="Rotations"
