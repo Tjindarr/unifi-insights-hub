@@ -14,10 +14,14 @@ import { Route as ChangePasswordRouteImport } from './routes/change-password'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated.index'
 import { Route as AuthenticatedAnalyticsRouteImport } from './routes/_authenticated.analytics'
+import { Route as AuthenticatedChangesRouteImport } from './routes/_authenticated.changes'
+import { Route as AuthenticatedDevicesRouteImport } from './routes/_authenticated.devices'
 import { Route as AuthenticatedEventsRouteImport } from './routes/_authenticated.events'
 import { Route as AuthenticatedFirewallRouteImport } from './routes/_authenticated.firewall'
 import { Route as AuthenticatedInternalRouteImport } from './routes/_authenticated.internal'
 import { Route as AuthenticatedLogsRouteImport } from './routes/_authenticated.logs'
+import { Route as AuthenticatedMapRouteImport } from './routes/_authenticated.map'
+import { Route as AuthenticatedPoliciesRouteImport } from './routes/_authenticated.policies'
 import { Route as AuthenticatedRawRouteImport } from './routes/_authenticated.raw'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated.settings'
 
@@ -45,6 +49,16 @@ const AuthenticatedAnalyticsRoute = AuthenticatedAnalyticsRouteImport.update({
   path: '/analytics',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
+const AuthenticatedChangesRoute = AuthenticatedChangesRouteImport.update({
+  id: '/changes',
+  path: '/changes',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
+const AuthenticatedDevicesRoute = AuthenticatedDevicesRouteImport.update({
+  id: '/devices',
+  path: '/devices',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
 const AuthenticatedEventsRoute = AuthenticatedEventsRouteImport.update({
   id: '/events',
   path: '/events',
@@ -65,6 +79,16 @@ const AuthenticatedLogsRoute = AuthenticatedLogsRouteImport.update({
   path: '/logs',
   getParentRoute: () => AuthenticatedRoute,
 } as any)
+const AuthenticatedMapRoute = AuthenticatedMapRouteImport.update({
+  id: '/map',
+  path: '/map',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
+const AuthenticatedPoliciesRoute = AuthenticatedPoliciesRouteImport.update({
+  id: '/policies',
+  path: '/policies',
+  getParentRoute: () => AuthenticatedRoute,
+} as any)
 const AuthenticatedRawRoute = AuthenticatedRawRouteImport.update({
   id: '/raw',
   path: '/raw',
@@ -81,10 +105,14 @@ export interface FileRoutesByFullPath {
   '/change-password': typeof ChangePasswordRoute
   '/login': typeof LoginRoute
   '/analytics': typeof AuthenticatedAnalyticsRoute
+  '/changes': typeof AuthenticatedChangesRoute
+  '/devices': typeof AuthenticatedDevicesRoute
   '/events': typeof AuthenticatedEventsRoute
   '/firewall': typeof AuthenticatedFirewallRoute
   '/internal': typeof AuthenticatedInternalRoute
   '/logs': typeof AuthenticatedLogsRoute
+  '/map': typeof AuthenticatedMapRoute
+  '/policies': typeof AuthenticatedPoliciesRoute
   '/raw': typeof AuthenticatedRawRoute
   '/settings': typeof AuthenticatedSettingsRoute
 }
@@ -92,10 +120,14 @@ export interface FileRoutesByTo {
   '/change-password': typeof ChangePasswordRoute
   '/login': typeof LoginRoute
   '/analytics': typeof AuthenticatedAnalyticsRoute
+  '/changes': typeof AuthenticatedChangesRoute
+  '/devices': typeof AuthenticatedDevicesRoute
   '/events': typeof AuthenticatedEventsRoute
   '/firewall': typeof AuthenticatedFirewallRoute
   '/internal': typeof AuthenticatedInternalRoute
   '/logs': typeof AuthenticatedLogsRoute
+  '/map': typeof AuthenticatedMapRoute
+  '/policies': typeof AuthenticatedPoliciesRoute
   '/raw': typeof AuthenticatedRawRoute
   '/settings': typeof AuthenticatedSettingsRoute
   '/': typeof AuthenticatedIndexRoute
@@ -106,10 +138,14 @@ export interface FileRoutesById {
   '/change-password': typeof ChangePasswordRoute
   '/login': typeof LoginRoute
   '/_authenticated/analytics': typeof AuthenticatedAnalyticsRoute
+  '/_authenticated/changes': typeof AuthenticatedChangesRoute
+  '/_authenticated/devices': typeof AuthenticatedDevicesRoute
   '/_authenticated/events': typeof AuthenticatedEventsRoute
   '/_authenticated/firewall': typeof AuthenticatedFirewallRoute
   '/_authenticated/internal': typeof AuthenticatedInternalRoute
   '/_authenticated/logs': typeof AuthenticatedLogsRoute
+  '/_authenticated/map': typeof AuthenticatedMapRoute
+  '/_authenticated/policies': typeof AuthenticatedPoliciesRoute
   '/_authenticated/raw': typeof AuthenticatedRawRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
@@ -121,10 +157,14 @@ export interface FileRouteTypes {
     | '/change-password'
     | '/login'
     | '/analytics'
+    | '/changes'
+    | '/devices'
     | '/events'
     | '/firewall'
     | '/internal'
     | '/logs'
+    | '/map'
+    | '/policies'
     | '/raw'
     | '/settings'
   fileRoutesByTo: FileRoutesByTo
@@ -132,10 +172,14 @@ export interface FileRouteTypes {
     | '/change-password'
     | '/login'
     | '/analytics'
+    | '/changes'
+    | '/devices'
     | '/events'
     | '/firewall'
     | '/internal'
     | '/logs'
+    | '/map'
+    | '/policies'
     | '/raw'
     | '/settings'
     | '/'
@@ -145,10 +189,14 @@ export interface FileRouteTypes {
     | '/change-password'
     | '/login'
     | '/_authenticated/analytics'
+    | '/_authenticated/changes'
+    | '/_authenticated/devices'
     | '/_authenticated/events'
     | '/_authenticated/firewall'
     | '/_authenticated/internal'
     | '/_authenticated/logs'
+    | '/_authenticated/map'
+    | '/_authenticated/policies'
     | '/_authenticated/raw'
     | '/_authenticated/settings'
     | '/_authenticated/'
@@ -197,6 +245,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAnalyticsRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/changes': {
+      id: '/_authenticated/changes'
+      path: '/changes'
+      fullPath: '/changes'
+      preLoaderRoute: typeof AuthenticatedChangesRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/devices': {
+      id: '/_authenticated/devices'
+      path: '/devices'
+      fullPath: '/devices'
+      preLoaderRoute: typeof AuthenticatedDevicesRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
     '/_authenticated/events': {
       id: '/_authenticated/events'
       path: '/events'
@@ -225,6 +287,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedLogsRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/map': {
+      id: '/_authenticated/map'
+      path: '/map'
+      fullPath: '/map'
+      preLoaderRoute: typeof AuthenticatedMapRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
+    '/_authenticated/policies': {
+      id: '/_authenticated/policies'
+      path: '/policies'
+      fullPath: '/policies'
+      preLoaderRoute: typeof AuthenticatedPoliciesRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
     '/_authenticated/raw': {
       id: '/_authenticated/raw'
       path: '/raw'
@@ -244,10 +320,14 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteChildren {
   AuthenticatedAnalyticsRoute: typeof AuthenticatedAnalyticsRoute
+  AuthenticatedChangesRoute: typeof AuthenticatedChangesRoute
+  AuthenticatedDevicesRoute: typeof AuthenticatedDevicesRoute
   AuthenticatedEventsRoute: typeof AuthenticatedEventsRoute
   AuthenticatedFirewallRoute: typeof AuthenticatedFirewallRoute
   AuthenticatedInternalRoute: typeof AuthenticatedInternalRoute
   AuthenticatedLogsRoute: typeof AuthenticatedLogsRoute
+  AuthenticatedMapRoute: typeof AuthenticatedMapRoute
+  AuthenticatedPoliciesRoute: typeof AuthenticatedPoliciesRoute
   AuthenticatedRawRoute: typeof AuthenticatedRawRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
@@ -255,10 +335,14 @@ interface AuthenticatedRouteChildren {
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedAnalyticsRoute: AuthenticatedAnalyticsRoute,
+  AuthenticatedChangesRoute: AuthenticatedChangesRoute,
+  AuthenticatedDevicesRoute: AuthenticatedDevicesRoute,
   AuthenticatedEventsRoute: AuthenticatedEventsRoute,
   AuthenticatedFirewallRoute: AuthenticatedFirewallRoute,
   AuthenticatedInternalRoute: AuthenticatedInternalRoute,
   AuthenticatedLogsRoute: AuthenticatedLogsRoute,
+  AuthenticatedMapRoute: AuthenticatedMapRoute,
+  AuthenticatedPoliciesRoute: AuthenticatedPoliciesRoute,
   AuthenticatedRawRoute: AuthenticatedRawRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,

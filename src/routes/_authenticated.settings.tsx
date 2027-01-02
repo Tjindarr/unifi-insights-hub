@@ -20,7 +20,7 @@ type UnifiStatus = {
 };
 
 type Settings = {
-  unifi: { host: string; user: string; site: string; enabled: boolean; hasPassword: boolean };
+  unifi: { host: string; user: string; site: string; enabled: boolean; hasPassword: boolean; hasApiKey?: boolean };
   retention: {
     retentionDays: number;
     retentionFirewallDays: number;
@@ -103,7 +103,7 @@ function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [retention, setRetention] = useState<RetentionInfo | null>(null);
   const [unifiForm, setUnifiForm] = useState({
-    host: "", user: "", password: "", site: "default", enabled: true,
+    host: "", user: "", password: "", apiKey: "", site: "default", enabled: true,
   });
   const [retForm, setRetForm] = useState({
     retentionDays: 30, retentionFirewallDays: 30,
@@ -196,6 +196,7 @@ function SettingsPage() {
           host: s.unifi.host || "",
           user: s.unifi.user || "",
           password: "",
+          apiKey: "",
           site: s.unifi.site || "default",
           enabled: !!s.unifi.enabled,
         });
@@ -258,6 +259,7 @@ function SettingsPage() {
         enabled: unifiForm.enabled,
       };
       if (unifiForm.password) body.password = unifiForm.password;
+      if (unifiForm.apiKey.trim()) body.apiKey = unifiForm.apiKey.trim();
       const r = await apiFetch("/api/settings", {
         method: "PUT",
         headers: { "content-type": "application/json" },
@@ -266,7 +268,7 @@ function SettingsPage() {
       if (!r.ok) throw new Error(await r.text());
       const j = (await r.json()) as Settings;
       setSettings(j);
-      setUnifiForm((f) => ({ ...f, password: "" }));
+      setUnifiForm((f) => ({ ...f, password: "", apiKey: "" }));
       setUnifiMsg("Saved. Poller restarted.");
     } catch (err) {
       setUnifiMsg("Save failed: " + (err instanceof Error ? err.message : String(err)));
@@ -538,12 +540,22 @@ function SettingsPage() {
                 value={unifiForm.password}
                 onChange={(e) => setUnifiForm((f) => ({ ...f, password: e.target.value }))} />
             </Field>
+            <Field label={settings?.unifi.hasApiKey ? "API key (leave blank to keep saved)" : "API key (optional, read-only)"}>
+              <input className="input" type="password" placeholder={settings?.unifi.hasApiKey ? "••••••••" : "integration API key"}
+                value={unifiForm.apiKey}
+                onChange={(e) => setUnifiForm((f) => ({ ...f, apiKey: e.target.value }))} />
+            </Field>
             <label className="flex items-center gap-2 text-xs">
               <input type="checkbox" checked={unifiForm.enabled}
                 onChange={(e) => setUnifiForm((f) => ({ ...f, enabled: e.target.checked }))} />
               Enable polling
             </label>
           </div>
+          <p className="text-[11px] text-muted-foreground mt-2">
+            The API key is only needed for the read-only firewall-policy inventory (Policies page). Create it in
+            UniFi Network → Settings → Control Plane → Integrations → Create API key (read-only). It is stored in
+            config.json and never sent to the browser.
+          </p>
 
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <button onClick={saveUnifi} disabled={savingUnifi}
@@ -1132,6 +1144,8 @@ function SettingsPage() {
           </p>
         </section>
 
+        <KnownTargetsCard />
+
         {/* ---- Firewall logging tips ---- */}
         <section className="rounded-lg border border-border bg-card p-5">
           <h2 className="text-sm font-medium flex items-center gap-2">
@@ -1195,6 +1209,108 @@ function SettingsPage() {
         }
       `}</style>
     </div>
+  );
+}
+
+function KnownTargetsCard() {
+  type Entry = { id: number; kind: string; value: string; label: string | null; note: string | null; created_at: number };
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [kind, setKind] = useState<"ip" | "cidr" | "mac">("ip");
+  const [value, setValue] = useState("");
+  const [label, setLabel] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+
+  async function load() {
+    try {
+      const r = await apiFetch("/api/known");
+      if (r.ok) {
+        const j = await r.json() as { entries?: Entry[] };
+        setEntries(j.entries ?? []);
+      }
+    } catch { /* preview */ }
+  }
+  useEffect(() => { void load(); }, []);
+
+  async function add() {
+    setMsg(null);
+    if (!value.trim()) return;
+    try {
+      const r = await apiFetch("/api/known", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind, value: value.trim(), label: label.trim() || null }),
+      });
+      const j = await r.json() as { ok?: boolean; error?: string; entries?: Entry[] };
+      if (!r.ok || !j.ok) { setMsg(j.error ?? "Could not add entry"); return; }
+      setEntries(j.entries ?? []);
+      setValue(""); setLabel("");
+      setMsg("Added — excluded from threat counts and analytics");
+    } catch { setMsg("Could not add entry"); }
+  }
+
+  async function remove(id: number) {
+    try {
+      const r = await apiFetch(`/api/known/${id}`, { method: "DELETE" });
+      if (r.ok) {
+        const j = await r.json() as { entries?: Entry[] };
+        setEntries(j.entries ?? []);
+      }
+    } catch { /* ignore */ }
+  }
+
+  return (
+    <section className="rounded-lg border border-border bg-card p-5">
+      <h2 className="text-sm font-medium flex items-center gap-2">
+        <CheckCircle2 className="h-4 w-4" /> Known / trusted targets
+      </h2>
+      <p className="text-xs text-muted-foreground mt-1">
+        IPs, CIDR ranges and MAC addresses listed here are excluded from threat counts, analytics, the risky-allowed view,
+        new-country stats and the new-device radar. They still appear in raw logs. MAC entries are normalised to lower-case
+        colon form; CIDR entries are normalised to their network address.
+      </p>
+      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[90px_1fr_1fr_auto] gap-2 items-end">
+        <Field label="Kind">
+          <select className="input" value={kind} onChange={(e) => setKind(e.target.value as "ip" | "cidr" | "mac")}>
+            <option value="ip">IP</option>
+            <option value="cidr">CIDR</option>
+            <option value="mac">MAC</option>
+          </select>
+        </Field>
+        <Field label="Value">
+          <input className="input" placeholder={kind === "mac" ? "aa:bb:cc:dd:ee:ff" : kind === "cidr" ? "203.0.113.0/24" : "203.0.113.10"}
+            value={value} onChange={(e) => setValue(e.target.value)} />
+        </Field>
+        <Field label="Label (optional)">
+          <input className="input" placeholder="work laptop / scanner" value={label}
+            onChange={(e) => setLabel(e.target.value)} />
+        </Field>
+        <button onClick={add} disabled={!value.trim()}
+          className="h-[34px] px-3 rounded-md border border-border text-xs bg-primary/10 hover:bg-primary/20 disabled:opacity-50">
+          Add
+        </button>
+      </div>
+      {msg && <div className="mt-2 text-[11px] text-muted-foreground">{msg}</div>}
+
+      {entries.length === 0 ? (
+        <div className="mt-4 text-xs text-muted-foreground">No known targets yet.</div>
+      ) : (
+        <ul className="mt-4 divide-y divide-border rounded-md border border-border overflow-hidden">
+          {entries.map((e) => (
+            <li key={e.id} className="px-3 py-2 text-xs flex items-center gap-2">
+              <span className="px-1.5 py-0.5 rounded bg-secondary/50 text-[10px] uppercase tracking-wider text-muted-foreground w-10 text-center">
+                {e.kind}
+              </span>
+              <span className="font-mono">{e.value}</span>
+              <span className="text-muted-foreground flex-1 truncate">{e.label ?? ""}{e.note ? ` · ${e.note}` : ""}</span>
+              <button onClick={() => remove(e.id)}
+                className="px-2 py-1 rounded border border-border text-[10px] text-muted-foreground hover:text-severity-error">
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

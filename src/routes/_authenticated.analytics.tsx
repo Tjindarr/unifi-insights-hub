@@ -1,9 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useState } from "react";
 import { ShieldAlert, Terminal } from "lucide-react";
 
 import { PageHeader, StatTile } from "@/components/app-shell";
 import { DemoBadge } from "@/components/demo-badge";
-import { useAnalytics, type AnalyticsSourceRow } from "@/lib/live";
+import { IpDrawer } from "@/components/ip-drawer";
+import {
+  useAnalytics,
+  useRiskyAllowed,
+  type AnalyticsSourceRow,
+} from "@/lib/live";
 import { useUI } from "@/lib/ui-store";
 import { ccToFlag } from "@/lib/ip-utils";
 import { isBlockedAction } from "@/lib/firewall-format";
@@ -52,11 +58,21 @@ function threatBadge(row: { abuseScore?: number | null; feedSources?: string[] }
   );
 }
 
-function SourceIdentity({ row }: { row: Pick<AnalyticsSourceRow, "ip" | "cc" | "country"> }) {
+function SourceIdentity({
+  row,
+  onOpen,
+}: {
+  row: Pick<AnalyticsSourceRow, "ip" | "cc" | "country">;
+  onOpen?: (ip: string) => void;
+}) {
   return (
     <span className="inline-flex items-center gap-1.5 min-w-0">
       <span className="text-base leading-none">{ccToFlag(row.cc ?? undefined)}</span>
-      <span className="font-mono">{row.ip}</span>
+      <span
+        className={cn("font-mono", onOpen && "cursor-pointer hover:underline hover:text-primary")}
+        onClick={() => onOpen?.(row.ip)}
+        title={onOpen ? "Open IP drilldown" : undefined}
+      >{row.ip}</span>
       {row.country && <span className="text-muted-foreground truncate">{row.country}</span>}
     </span>
   );
@@ -78,13 +94,29 @@ function EmptyRow({ label }: { label: string }) {
   return <div className="px-4 py-8 text-center text-xs text-muted-foreground">{label}</div>;
 }
 
+function Delta({ current, previous }: { current: number; previous?: number }) {
+  if (previous == null) return null;
+  const diff = current - previous;
+  if (previous === 0 && current === 0) return <span className="text-muted-foreground">±0 vs prev</span>;
+  const pct = previous > 0 ? Math.round((diff / previous) * 100) : null;
+  const cls = diff > 0 ? "text-severity-error" : diff < 0 ? "text-chart-2" : "text-muted-foreground";
+  return (
+    <span className={cls}>
+      {diff > 0 ? "▲" : diff < 0 ? "▼" : "–"} {pct == null ? "new" : `${Math.abs(pct)}%`} vs prev
+    </span>
+  );
+}
+
 function AnalyticsPage() {
   const { range } = useUI();
   const { data: a, isLive } = useAnalytics(range);
+  const { data: risky } = useRiskyAllowed(range);
+  const [ipDrawer, setIpDrawer] = useState<string | null>(null);
 
   const windowLabel = a.window.since
     ? `${formatDateTime(a.window.since)} → ${formatDateTime(a.window.until)}`
     : "—";
+  const prev = a.previous;
 
   return (
     <div>
@@ -95,10 +127,18 @@ function AnalyticsPage() {
       />
 
       <div className="p-6 space-y-6">
-        {/* Totals */}
+        {/* Totals + week-over-week deltas */}
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          <StatTile label="Firewall events" value={a.totals.events.toLocaleString()} />
-          <StatTile label="Blocked" value={a.totals.blocked.toLocaleString()} />
+          <StatTile
+            label="Firewall events"
+            value={a.totals.events.toLocaleString()}
+            sub={<Delta current={a.totals.events} previous={prev?.events} />}
+          />
+          <StatTile
+            label="Blocked"
+            value={a.totals.blocked.toLocaleString()}
+            sub={<Delta current={a.totals.blocked} previous={prev?.blocked} />}
+          />
           <StatTile label="External sources" value={a.totals.externalSources.toLocaleString()} />
           <StatTile label="New sources (24h)" value={a.totals.newSources.toLocaleString()} />
           <StatTile label="Distinct dst ports" value={a.totals.distinctPorts.toLocaleString()} />
@@ -114,7 +154,7 @@ function AnalyticsPage() {
                 {a.topTalkers.slice(0, 12).map((r) => (
                   <li key={r.ip} className="px-4 py-2.5 text-xs flex items-center gap-3 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <SourceIdentity row={r} />
+                      <SourceIdentity row={r} onOpen={setIpDrawer} />
                       <div className="mt-1 flex flex-wrap items-center gap-2">
                         {threatBadge(r)}
                         <span className="text-[10px] text-muted-foreground">
@@ -141,7 +181,7 @@ function AnalyticsPage() {
                 {a.repeatOffenders.slice(0, 12).map((r) => (
                   <li key={r.ip} className="px-4 py-2.5 text-xs flex items-center gap-3 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <SourceIdentity row={r} />
+                      <SourceIdentity row={r} onOpen={setIpDrawer} />
                       <div className="mt-1 flex flex-wrap items-center gap-2">
                         {threatBadge(r)}
                         <span className="text-[10px] text-muted-foreground">
@@ -170,7 +210,7 @@ function AnalyticsPage() {
                 {a.newSources.slice(0, 12).map((r) => (
                   <li key={r.ip} className="px-4 py-2.5 text-xs flex items-center gap-3 min-w-0">
                     <div className="min-w-0 flex-1">
-                      <SourceIdentity row={r} />
+                      <SourceIdentity row={r} onOpen={setIpDrawer} />
                       <div className="mt-1 flex flex-wrap items-center gap-2">
                         {threatBadge(r)}
                         <span className="text-[10px] text-muted-foreground">first seen {relativeTime(r.firstSeen)}</span>
@@ -180,6 +220,24 @@ function AnalyticsPage() {
                       <div className="font-mono text-sm">{r.hits.toLocaleString()}</div>
                       <div className="text-[10px] text-muted-foreground">hits</div>
                     </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
+          {/* New countries (week-over-week) */}
+          <Card title="New countries" subtitle="vs previous equal-length period">
+            {(a.newCountries?.length ?? 0) === 0 ? (
+              <EmptyRow label="No new source countries compared with the previous period" />
+            ) : (
+              <ul className="divide-y divide-border">
+                {a.newCountries!.slice(0, 12).map((c) => (
+                  <li key={c.cc} className="px-4 py-2 text-xs flex items-center gap-3">
+                    <span className="text-base leading-none">{ccToFlag(c.cc)}</span>
+                    <span className="font-mono">{c.cc}</span>
+                    <span className="flex-1 truncate text-muted-foreground">{c.country ?? "—"}</span>
+                    <span className="font-mono">{c.hits.toLocaleString()} hits</span>
                   </li>
                 ))}
               </ul>
@@ -198,6 +256,14 @@ function AnalyticsPage() {
                     <span className="font-mono flex-1 truncate">{portLabel(p.port)}</span>
                     <span className="text-[10px] uppercase text-muted-foreground w-10">{p.proto || "—"}</span>
                     <span className="text-[10px] text-muted-foreground w-20 text-right">{p.distinctSources} src</span>
+                    {p.prevHits != null && (
+                      <span className={cn(
+                        "text-[10px] w-14 text-right",
+                        (p.prevHits ?? 0) === 0 ? "text-severity-error" : p.hits > p.prevHits ? "text-severity-error" : p.hits < p.prevHits ? "text-chart-2" : "text-muted-foreground",
+                      )}>
+                        {(p.prevHits ?? 0) === 0 ? "new" : `${p.hits > p.prevHits ? "+" : ""}${Math.round(((p.hits - p.prevHits!) / p.prevHits!) * 100)}%`}
+                      </span>
+                    )}
                     <span className="font-mono w-12 text-right">{p.hits.toLocaleString()}</span>
                   </li>
                 ))}
@@ -232,7 +298,41 @@ function AnalyticsPage() {
             )}
           </Card>
         </div>
+
+        {/* Allowed traffic to risky external IPs */}
+        <Card
+          title="Allowed traffic to risky external IPs"
+          subtitle={`ALLOW events reaching blocklisted or AbuseIPDB ≥${risky.minScore}% destinations · known IPs excluded`}
+        >
+          {risky.totalAllowEvents === 0 ? (
+            <EmptyRow label="No ALLOW firewall events in this window — enable logging on your UniFi ALLOW firewall policies to populate this view." />
+          ) : risky.rows.length === 0 ? (
+            <EmptyRow label={`No allowed connections to risky external IPs (${risky.totalAllowEvents.toLocaleString()} allow events checked).`} />
+          ) : (
+            <ul className="divide-y divide-border">
+              {risky.rows.map((r) => (
+                <li key={r.ip} className="px-4 py-2.5 text-xs flex items-center gap-3 min-w-0">
+                  <div className="min-w-0 flex-1">
+                    <SourceIdentity row={r} onOpen={setIpDrawer} />
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      {threatBadge(r)}
+                      {r.org && <span className="text-[10px] text-muted-foreground truncate max-w-[240px]">{r.org}</span>}
+                      <span className="text-[10px] text-muted-foreground">
+                        ports {r.ports.join(", ") || "—"} · {r.protos.join("/") || "—"} · last {relativeTime(r.lastSeen)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-mono text-sm">{r.hits.toLocaleString()}</div>
+                    <div className="text-[10px] text-muted-foreground">allowed</div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
       </div>
+      <IpDrawer ip={ipDrawer} onClose={() => setIpDrawer(null)} />
     </div>
   );
 }

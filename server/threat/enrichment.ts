@@ -20,9 +20,11 @@
 //   - Disabled with threatIntel.autoEnrich = false
 
 import type Database from "better-sqlite3";
+import { reverse as dnsReverse } from "node:dns/promises";
 
 import type { ThreatIntelSettings } from "../config.ts";
 import { isPrivateIp } from "../export/firewall-log.ts";
+import { buildKnownMatcher } from "../db/known.ts";
 import {
   abuseBlockQuota,
   abuseQuota,
@@ -67,11 +69,30 @@ type WorkerOpts = {
   initialDelayMs?: number;
   fetchFn?: typeof fetch;
   resolveAbuseKey?: () => string;
+  reverseDns?: (ip: string) => Promise<string | null>;
   logger?: { info: (msg: string) => void; warn: (msg: string) => void };
 };
 
 type Candidate = { ip: string; hits: number; blockedHits: number; lastSeen: number };
-type EnrichRow = { geo_fetched_at: number | null; abuse_fetched_at: number | null } | undefined;
+type EnrichRow =
+  | { geo_fetched_at: number | null; abuse_fetched_at: number | null; meta_fetched_at?: number | null }
+  | undefined;
+
+async function defaultReverseDns(ip: string): Promise<string | null> {
+  try {
+    const names = await Promise.race([
+      dnsReverse(ip),
+      new Promise<string[]>((_, reject) =>
+        setTimeout(() => reject(Object.assign(new Error("timeout"), { code: "ETIMEOUT" })), 1500).unref?.(),
+      ),
+    ]);
+    return names.length ? names[0].replace(/\.$/, "") : "";
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === "ENOTFOUND" || code === "ENODATA") return "";
+    return null; // transient (timeout/servfail) — retry next run
+  }
+}
 
 function cidr24(ip: string): string | null {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
@@ -88,6 +109,7 @@ export class EnrichmentWorker {
   private initialDelayMs: number;
   private fetchFn: typeof fetch;
   private resolveAbuseKey: () => string;
+  private reverseDns: (ip: string) => Promise<string | null>;
   private logger: { info: (msg: string) => void; warn: (msg: string) => void };
 
   private timer: NodeJS.Timeout | null = null;
@@ -121,6 +143,7 @@ export class EnrichmentWorker {
     this.intervalMs = opts.intervalMs ?? 60_000;
     this.initialDelayMs = opts.initialDelayMs ?? 15_000;
     this.fetchFn = opts.fetchFn ?? fetch;
+    this.reverseDns = opts.reverseDns ?? defaultReverseDns;
     this.resolveAbuseKey = opts.resolveAbuseKey ?? (() => {
       const ti = this.getConfig();
       return ti.abuseIpdbKey || process.env.ABUSEIPDB_KEY || process.env.ABUSEIPDB_API_KEY || "";
@@ -128,14 +151,18 @@ export class EnrichmentWorker {
     this.logger = opts.logger ?? { info: () => {}, warn: (m) => console.warn(m) };
 
     this.selEnrich = this.db.prepare(
-      "SELECT geo_fetched_at, abuse_fetched_at FROM ip_enrichment WHERE ip = ?",
+      "SELECT geo_fetched_at, abuse_fetched_at, meta_fetched_at FROM ip_enrichment WHERE ip = ?",
     );
     this.upsertGeo = this.db.prepare(`
-      INSERT INTO ip_enrichment (ip, country, cc, city, isp, geo_fetched_at)
-      VALUES (@ip, @country, @cc, @city, @isp, @at)
+      INSERT INTO ip_enrichment (ip, country, cc, city, isp, geo_fetched_at, asn, org, ptr, meta_fetched_at)
+      VALUES (@ip, @country, @cc, @city, @isp, @at, @asn, @org, @ptr, @at)
       ON CONFLICT(ip) DO UPDATE SET
         country = excluded.country, cc = excluded.cc, city = excluded.city,
-        isp = excluded.isp, geo_fetched_at = excluded.geo_fetched_at
+        isp = excluded.isp, geo_fetched_at = excluded.geo_fetched_at,
+        asn = COALESCE(excluded.asn, ip_enrichment.asn),
+        org = COALESCE(excluded.org, ip_enrichment.org),
+        ptr = COALESCE(excluded.ptr, ip_enrichment.ptr),
+        meta_fetched_at = excluded.meta_fetched_at
     `);
     this.upsertAbuse = this.db.prepare(`
       INSERT INTO ip_enrichment (ip, abuse_score, abuse_reports, abuse_fetched_at)
@@ -197,10 +224,14 @@ export class EnrichmentWorker {
       const geoQueue: string[] = [];
       const abuseQueue: Candidate[] = [];
       const abuseKey = this.resolveAbuseKey();
+      const known = buildKnownMatcher(this.db);
 
       for (const c of candidates) {
+        if (known.matchIp(c.ip)) continue; // trusted — never enriched or counted
         const row = this.selEnrich.get(c.ip) as EnrichRow;
-        if (now - (row?.geo_fetched_at ?? 0) > ttlMs) geoQueue.push(c.ip);
+        if (now - (row?.geo_fetched_at ?? 0) > ttlMs || row?.meta_fetched_at == null) {
+          geoQueue.push(c.ip);
+        }
         if (abuseKey && c.blockedHits > 0 && now - (row?.abuse_fetched_at ?? 0) > ttlMs) {
           // Feed hits never need an AbuseIPDB lookup; the export/UI report the
           // feed sources directly.
@@ -309,7 +340,7 @@ export class EnrichmentWorker {
       attempted += batch.length;
       try {
         const r = await this.fetchFn(
-          "http://ip-api.com/batch?fields=status,country,countryCode,city,isp,query",
+          "http://ip-api.com/batch?fields=status,country,countryCode,city,isp,org,as,query",
           {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -321,18 +352,30 @@ export class EnrichmentWorker {
           break;
         }
         const arr = (await r.json()) as Array<Record<string, unknown>>;
+        const byQuery = new Map<string, Record<string, unknown>>();
         for (const it of arr) {
           const q = it?.query as string | undefined;
-          if (!q) continue;
-          this.upsertGeo.run({
-            ip: q,
-            country: (it.country as string | undefined) ?? null,
-            cc: (it.countryCode as string | undefined) ?? null,
-            city: (it.city as string | undefined) ?? null,
-            isp: (it.isp as string | undefined) ?? null,
-            at: now,
+          if (q) byQuery.set(q, it);
+        }
+        for (let j = 0; j < batch.length; j += 25) {
+          const chunk = batch.slice(j, j + 25);
+          const ptrs = await Promise.all(chunk.map((ip) => this.reverseDns(ip).catch(() => null)));
+          chunk.forEach((q, idx) => {
+            const it = byQuery.get(q);
+            if (!it) return;
+            this.upsertGeo.run({
+              ip: q,
+              country: (it.country as string | undefined) ?? null,
+              cc: (it.countryCode as string | undefined) ?? null,
+              city: (it.city as string | undefined) ?? null,
+              isp: (it.isp as string | undefined) ?? null,
+              asn: (it.as as string | undefined) ?? null,
+              org: (it.org as string | undefined) ?? null,
+              ptr: ptrs[idx],
+              at: now,
+            });
+            fetched += 1;
           });
-          fetched += 1;
         }
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);

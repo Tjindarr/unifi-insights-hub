@@ -29,6 +29,10 @@ import {
 } from "../threat/quota.ts";
 import { analytics } from "../db/analytics.ts";
 import type { EnrichmentWorker } from "../threat/enrichment.ts";
+import { buildKnownMatcher, listKnown, normalizeKnownValue, removeKnown, upsertKnown } from "../db/known.ts";
+import { configChanges, ipDetail, mapCountries, newDevices, riskyAllowed } from "../db/insights.ts";
+import type { OuiLookup } from "../oui.ts";
+import type { KnownKind } from "../db/known.ts";
 
 type RetentionState = {
   last: null | {
@@ -51,6 +55,7 @@ type Deps = {
   threatFeeds: ThreatFeedManager;
   exporter: FirewallLogExporter;
   enrichment: EnrichmentWorker;
+  oui?: OuiLookup;
   disableAuth?: boolean;
 };
 
@@ -62,7 +67,7 @@ function getSessionMaxAgeSec(): number {
 
 export async function registerApi(
   app: FastifyInstance,
-  { db, auth, config, unifi, retention, threatFeeds, exporter, enrichment, disableAuth = false }: Deps,
+  { db, auth, config, unifi, retention, threatFeeds, exporter, enrichment, oui, disableAuth = false }: Deps,
 ) {
   // ---- auth ----
   app.post<{ Body: { username: string; password: string } }>("/api/login", async (req, reply) => {
@@ -182,7 +187,7 @@ export async function registerApi(
 
   app.put<{
     Body: {
-      unifi?: Partial<{ host: string; user: string; password: string; site: string; enabled: boolean }>;
+      unifi?: Partial<{ host: string; user: string; password: string; site: string; enabled: boolean; apiKey: string }>;
       retention?: Partial<{
         retentionDays: number; retentionFirewallDays: number;
         maxDbMb: number; intervalMin: number; vacuumHours: number;
@@ -224,6 +229,10 @@ export async function registerApi(
           body.unifi.password === undefined || body.unifi.password === ""
             ? current.unifi.password
             : body.unifi.password,
+        apiKey:
+          body.unifi.apiKey === undefined || body.unifi.apiKey === ""
+            ? current.unifi.apiKey
+            : String(body.unifi.apiKey).trim().slice(0, 256),
       };
     }
     if (body.retention) {
@@ -671,21 +680,18 @@ export async function registerApi(
   // ---- IP enrichment (GeoIP via ip-api.com; threat via AbuseIPDB if key set) ----
   // Persistent cache in SQLite so restarts do not re-spend API quota.
   // TTLs come from threatIntel.cacheTtlDays (default 30 days).
-  type IpInfoEntry = {
-    country?: string; cc?: string; city?: string; isp?: string;
-    abuseScore?: number; abuseReports?: number;
-    threatFeeds?: string[];
-  };
 
   const selectIp = db.prepare(
-    "SELECT country, cc, city, isp, geo_fetched_at, abuse_score, abuse_reports, abuse_fetched_at FROM ip_enrichment WHERE ip = ?",
+    "SELECT country, cc, city, isp, asn, org, ptr, geo_fetched_at, abuse_score, abuse_reports, abuse_fetched_at FROM ip_enrichment WHERE ip = ?",
   );
   const upsertGeo = db.prepare(`
-    INSERT INTO ip_enrichment (ip, country, cc, city, isp, geo_fetched_at)
-    VALUES (@ip, @country, @cc, @city, @isp, @at)
+    INSERT INTO ip_enrichment (ip, country, cc, city, isp, geo_fetched_at, asn, org)
+    VALUES (@ip, @country, @cc, @city, @isp, @at, @asn, @org)
     ON CONFLICT(ip) DO UPDATE SET
       country = excluded.country, cc = excluded.cc, city = excluded.city,
-      isp = excluded.isp, geo_fetched_at = excluded.geo_fetched_at
+      isp = excluded.isp, geo_fetched_at = excluded.geo_fetched_at,
+      asn = COALESCE(excluded.asn, ip_enrichment.asn),
+      org = COALESCE(excluded.org, ip_enrichment.org)
   `);
   const upsertAbuse = db.prepare(`
     INSERT INTO ip_enrichment (ip, abuse_score, abuse_reports, abuse_fetched_at)
@@ -698,8 +704,16 @@ export async function registerApi(
 
   type IpRow = {
     country: string | null; cc: string | null; city: string | null; isp: string | null;
+    asn?: string | null; org?: string | null; ptr?: string | null;
     geo_fetched_at: number | null;
     abuse_score: number | null; abuse_reports: number | null; abuse_fetched_at: number | null;
+  };
+  type IpInfoEntry = {
+    country?: string; cc?: string; city?: string; isp?: string;
+    asn?: string; org?: string; ptr?: string;
+    abuseScore?: number; abuseReports?: number;
+    threatFeeds?: string[];
+    known?: { label: string | null; kind: string } | null;
   };
   function rowToEntry(row: IpRow | undefined): IpInfoEntry {
     if (!row) return {};
@@ -708,6 +722,9 @@ export async function registerApi(
       cc: row.cc ?? undefined,
       city: row.city ?? undefined,
       isp: row.isp ?? undefined,
+      asn: row.asn ?? undefined,
+      org: row.org ?? undefined,
+      ptr: row.ptr || undefined,
       abuseScore: row.abuse_score ?? undefined,
       abuseReports: row.abuse_reports ?? undefined,
     };
@@ -724,10 +741,15 @@ export async function registerApi(
     const out: Record<string, IpInfoEntry> = {};
     const needGeo: string[] = [];
     const needAbuseCandidates: string[] = [];
+    const known = buildKnownMatcher(db);
 
     for (const ip of ips) {
       const row = selectIp.get(ip) as IpRow | undefined;
-      out[ip] = rowToEntry(row);
+      const knownEntry = known.matchIp(ip);
+      out[ip] = {
+        ...rowToEntry(row),
+        known: knownEntry ? { label: knownEntry.label, kind: knownEntry.kind } : null,
+      };
       const geoAt = row?.geo_fetched_at ?? 0;
       const abAt = row?.abuse_fetched_at ?? 0;
       if (now - geoAt > ttlMs) needGeo.push(ip);
@@ -740,8 +762,8 @@ export async function registerApi(
       const feeds = threatFeeds.lookup(ip);
       if (feeds && feeds.length) {
         out[ip] = { ...out[ip], threatFeeds: feeds };
-        continue;
       }
+      if (knownEntry) continue; // known/trusted: never spend quota on it
 
       if (now - abAt > ttlMs) needAbuseCandidates.push(ip);
     }
@@ -749,7 +771,7 @@ export async function registerApi(
     if (needGeo.length) {
       try {
         const r = await fetch(
-          "http://ip-api.com/batch?fields=status,country,countryCode,city,isp,query",
+          "http://ip-api.com/batch?fields=status,country,countryCode,city,isp,org,as,query",
           {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -766,6 +788,8 @@ export async function registerApi(
               cc: it.countryCode as string | undefined,
               city: it.city as string | undefined,
               isp: it.isp as string | undefined,
+              asn: it.as as string | undefined,
+              org: it.org as string | undefined,
             };
             upsertGeo.run({
               ip: q,
@@ -773,6 +797,8 @@ export async function registerApi(
               cc: entry.cc ?? null,
               city: entry.city ?? null,
               isp: entry.isp ?? null,
+              asn: entry.asn ?? null,
+              org: entry.org ?? null,
               at: now,
             });
             out[q] = { ...out[q], ...entry };
@@ -940,6 +966,148 @@ export async function registerApi(
       }
     },
   );
+
+  // ---- Known / trusted targets (IPs, CIDRs, MACs) -------------------------
+  app.get("/api/known", async () => ({ ok: true, entries: listKnown(db) }));
+
+  app.post<{ Body: { kind?: string; value?: string; label?: string; note?: string } }>(
+    "/api/known",
+    async (req, reply) => {
+      const body = req.body ?? {};
+      const kind = String(body.kind ?? "") as KnownKind;
+      const res = upsertKnown(db, {
+        kind,
+        value: String(body.value ?? ""),
+        label: body.label ?? null,
+        note: body.note ?? null,
+      });
+      if (!res.ok) return reply.code(400).send({ ok: false, error: res.error });
+      return { ok: true, entry: res.entry, entries: listKnown(db) };
+    },
+  );
+
+  app.delete<{ Params: { id: string } }>("/api/known/:id", async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) return reply.code(400).send({ ok: false, error: "invalid id" });
+    const removed = removeKnown(db, id);
+    return { ok: true, removed, entries: listKnown(db) };
+  });
+
+  // ---- Saved firewall hunts (filter presets) ------------------------------
+  type HuntRow = { id: number; name: string; query_json: string; created_at: number };
+  const parseJson = (s: string): Record<string, unknown> => {
+    try { const v = JSON.parse(s); return v && typeof v === "object" ? v : {}; }
+    catch { return {}; }
+  };
+  const hunts = () =>
+    (db
+      .prepare("SELECT id, name, query_json, created_at FROM saved_hunts ORDER BY created_at DESC, id DESC")
+      .all() as HuntRow[]).map((r) => ({
+        id: r.id, name: r.name, query: parseJson(r.query_json), createdAt: r.created_at,
+      }));
+
+  app.get("/api/hunts", async () => ({ ok: true, hunts: hunts() }));
+
+  app.post<{ Body: { name?: string; query?: Record<string, unknown> } }>("/api/hunts", async (req, reply) => {
+    const name = String(req.body?.name ?? "").trim().slice(0, 80);
+    const query = req.body?.query && typeof req.body.query === "object" ? req.body.query : null;
+    if (!name || !query) return reply.code(400).send({ ok: false, error: "name and query required" });
+    const info = db
+      .prepare("INSERT INTO saved_hunts (name, query_json, created_at) VALUES (?, ?, ?)")
+      .run(name, JSON.stringify(query), Date.now());
+    return { ok: true, id: Number(info.lastInsertRowid), hunts: hunts() };
+  });
+
+  app.delete<{ Params: { id: string } }>("/api/hunts/:id", async (req) => {
+    const id = Number(req.params.id);
+    if (Number.isFinite(id)) db.prepare("DELETE FROM saved_hunts WHERE id = ?").run(id);
+    return { ok: true, hunts: hunts() };
+  });
+
+  // ---- IP drilldown --------------------------------------------------------
+  app.get<{ Params: { ip: string } }>("/api/ip/:ip", async (req, reply) => {
+    const ip = normalizeKnownValue("ip", decodeURIComponent(req.params.ip));
+    if (!ip) return reply.code(400).send({ ok: false, error: "invalid IPv4 address" });
+    return { ok: true, ...ipDetail(db, ip, (x) => threatFeeds.lookup(x)) };
+  });
+
+  // ---- Allowed traffic to risky external IPs -------------------------------
+  app.get<{
+    Querystring: { rangeMs?: string; since?: string; until?: string; minScore?: string };
+  }>("/api/risky-allowed", async (req) => {
+    const now = Date.now();
+    const until = req.query.until ? Number(req.query.until) : now;
+    const rangeMs = req.query.rangeMs ? Math.max(60_000, Number(req.query.rangeMs)) : 24 * 60 * 60_000;
+    const since = req.query.since ? Number(req.query.since) : until - rangeMs;
+    const minScore = req.query.minScore != null
+      ? Math.min(100, Math.max(0, Number(req.query.minScore) || 0))
+      : 40;
+    const result = riskyAllowed(db, {
+      since, until, feeds: (ip) => threatFeeds.lookup(ip), minScore,
+    });
+    return { ok: true, window: { since, until }, minScore, ...result };
+  });
+
+  // ---- Threat map (country heat map) --------------------------------------
+  app.get<{
+    Querystring: { rangeMs?: string; since?: string; until?: string };
+  }>("/api/map", async (req) => {
+    const now = Date.now();
+    const until = req.query.until ? Number(req.query.until) : now;
+    const rangeMs = req.query.rangeMs ? Math.max(60_000, Number(req.query.rangeMs)) : 24 * 60 * 60_000;
+    const since = req.query.since ? Number(req.query.since) : until - rangeMs;
+    return { ok: true, window: { since, until }, ...mapCountries(db, { since, until }) };
+  });
+
+  // ---- New-device radar ----------------------------------------------------
+  app.get<{
+    Querystring: { rangeMs?: string; since?: string };
+  }>("/api/new-devices", async (req) => {
+    const now = Date.now();
+    const rangeMs = req.query.rangeMs ? Math.max(60_000, Number(req.query.rangeMs)) : 7 * 24 * 60 * 60_000;
+    const since = req.query.since ? Number(req.query.since) : now - rangeMs;
+    const devices = newDevices(db, { since, vendor: (mac) => oui?.lookup(mac) ?? null });
+    return { ok: true, since, until: now, devices, oui: oui?.status?.() ?? null };
+  });
+
+  // ---- Config-change timeline ---------------------------------------------
+  app.get<{
+    Querystring: { limit?: string; since?: string; until?: string; q?: string };
+  }>("/api/changes", async (req) => {
+    const changes = configChanges(db, {
+      since: req.query.since ? Number(req.query.since) : undefined,
+      until: req.query.until ? Number(req.query.until) : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : 200,
+      q: req.query.q,
+    });
+    return { ok: true, changes };
+  });
+
+  // ---- UniFi firewall policy coverage report -------------------------------
+  app.get<{
+    Querystring: { force?: string };
+  }>("/api/unifi/policies", async (req) => {
+    const res = await unifi.firewallPolicies(req.query.force === "1");
+    if (!res.ok) {
+      return { ok: false, error: res.error ?? "UniFi policies unavailable", policies: [] };
+    }
+    const hitRows = db
+      .prepare(`
+        SELECT rule, COUNT(*) AS hits, MAX(time) AS lastSeen
+          FROM firewall_events
+         WHERE rule IS NOT NULL
+           AND (message_type IS NULL OR message_type NOT GLOB 'STA_*')
+           AND rule <> 'STA-TRACKER'
+         GROUP BY rule
+      `)
+      .all() as Array<{ rule: string; hits: number; lastSeen: number }>;
+    const hitMap = new Map(hitRows.map((r) => [r.rule.toLowerCase(), r]));
+    const policies = (res.policies ?? []).map((p) => {
+      const h = hitMap.get(p.name.toLowerCase());
+      return { ...p, hits: h?.hits ?? 0, lastHitAt: h?.lastSeen ?? null };
+    });
+    return { ok: true, policies, generatedAt: Date.now() };
+  });
 }
 
 

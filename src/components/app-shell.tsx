@@ -1,7 +1,8 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
-  AlertCircle, BarChart3, Command as CommandIcon, FileText, Flame,
-  LayoutDashboard, LogOut, Radio, ScrollText, Search, Settings,
+  AlertCircle, BarChart3, Command as CommandIcon, FileText, Flame, Globe2,
+  History, LayoutDashboard, LogOut, MonitorSmartphone, Radio, ScrollText,
+  Search, Settings, ShieldCheck,
 } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -13,7 +14,9 @@ import { HealthBanner } from "@/components/health-banner";
 import { CommandPalette } from "@/components/command-palette";
 
 type NavItem = {
-  to: "/" | "/analytics" | "/firewall" | "/internal" | "/events" | "/logs" | "/raw" | "/settings";
+  to:
+    | "/" | "/analytics" | "/devices" | "/firewall" | "/internal" | "/events"
+    | "/logs" | "/raw" | "/map" | "/policies" | "/changes" | "/settings";
   label: string;
   icon: typeof LayoutDashboard;
   exact?: boolean;
@@ -22,12 +25,16 @@ type NavItem = {
 
 const nav: NavItem[] = [
   { to: "/",         label: "Overview", icon: LayoutDashboard, exact: true, group: "Monitor" },
-  { to: "/analytics", label: "Analytics", icon: BarChart3,                    group: "Monitor" },
+  { to: "/analytics", label: "Analytics", icon: BarChart3,                   group: "Monitor" },
+  { to: "/devices",  label: "New devices", icon: MonitorSmartphone,          group: "Monitor" },
   { to: "/firewall", label: "Firewall", icon: Flame,                         group: "Security" },
+  { to: "/map",      label: "Threat map", icon: Globe2,                      group: "Security" },
+  { to: "/policies", label: "Policies", icon: ShieldCheck,                   group: "Security" },
   { to: "/internal", label: "Internal", icon: Radio,                         group: "Security" },
   { to: "/events",   label: "Events",   icon: AlertCircle,                   group: "Security" },
   { to: "/logs",     label: "Logs",     icon: ScrollText,                    group: "Security" },
   { to: "/raw",      label: "Raw syslog", icon: FileText,                    group: "Security" },
+  { to: "/changes",  label: "Config changes", icon: History,                 group: "System" },
   { to: "/settings", label: "Settings", icon: Settings,                      group: "System" },
 ];
 

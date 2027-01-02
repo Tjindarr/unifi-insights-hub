@@ -50,7 +50,34 @@ volume — and nothing else.
   `IPS` badge, signature/risk summary and a top-of-page alert banner.
 - **Analytics view** — top external sources, repeat offenders, new external
   sources in the last 24 h, top destination ports and per-rule hit counts over
-  the selected time range, with throttled GeoIP/threat badges.
+  the selected time range, with throttled GeoIP/threat badges. Includes
+  week-over-week deltas vs the previous equal-length window, new source
+  countries, per-port change percentages and an **Allowed traffic to risky
+  external IPs** section (ALLOW rows reaching blocklisted or high-confidence
+  destinations; known IPs excluded) once ALLOW logging is enabled.
+- **IP drilldown** — click any external IP (Firewall, Analytics) to open a
+  side panel with GeoIP/ASN/organisation/reverse DNS, AbuseIPDB score, feed
+  sources, event stats, top destination ports, recent events and a one-click
+  *Mark as known / trusted* action.
+- **Threat map** — world map coloured by blocked vs allowed external traffic
+  per country (CC0 public-domain map data), with all/blocked/allowed modes and
+  a top-countries list.
+- **New devices** — devices first seen in the DB (WiFi auth, DHCP, firewall
+  client MACs, internal events, IP history) with IEEE OUI vendor lookup
+  (30-day cached CSV) and one-click *Mark known*.
+- **Firewall policies** — read-only UniFi Network firewall-policy inventory
+  (via an optional UniFi API key on the integration v1 endpoint) with logged
+  hit counts and a warning listing enabled ALLOW policies that still have
+  logging disabled.
+- **Config changes** — timeline of UniFi `config_modified` audit events (who
+  changed what and when) with text search.
+- **Saved hunts** — save the Firewall filter state as a named preset, share it
+  through URL query parameters, and jump to built-in hunts (SSH, Telnet, SMB,
+  high-threat sources, allowed HTTPS).
+- **Known / trusted targets** — IPs, CIDRs and MACs excluded from threat
+  counts, analytics, risky-allowed, new-country stats and the new-device radar
+  (still visible in raw logs). Manage them in Settings or from an IP/device
+  panel.
 - **Client drilldown** — click a client (Firewall, Internal or Overview top
   clients) to open a side panel with firewall events for that client (by MAC
   or any known IP), unified Wi-Fi/hostapd/CEF event timeline, DHCP lease
@@ -255,9 +282,17 @@ When configured, the API poller runs every 10 seconds and caches:
 All credentials live in `/data/config.json`, never in env vars after the
 first launch. Rotate by editing in the UI; restart not required.
 
+An optional **API key** (UniFi Network → Settings → Control Plane →
+Integrations → Create API key, read-only) is used only for the Policies page:
+FireSight calls the integration v1 firewall-policy endpoint with
+`X-API-Key` and caches the result for 5 minutes. It is stored in
+`config.json`, never returned to the browser, and the classic cookie/session
+poller is unchanged.
+
 ## Threat intelligence
 
-- **GeoIP** lookups via `ip-api.com` (free, batched, cached).
+- **GeoIP** lookups via `ip-api.com` (free, batched, cached; country, city,
+  ISP, ASN, organisation and reverse DNS).
 - **AbuseIPDB** — paste an API key in **Settings → AbuseIPDB** to colour
   rows by abuse confidence score. The key also enables the daily
   AbuseIPDB Blacklist feed (one request/day, separate from `/check`).

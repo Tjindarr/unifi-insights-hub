@@ -12,6 +12,8 @@ export type UnifiSettings = {
   password: string;
   site: string;
   enabled: boolean;
+  /** Optional read-only UniFi API key (X-API-Key) for integration v1 endpoints (firewall policies). */
+  apiKey: string;
 };
 
 export type RetentionSettings = {
@@ -112,6 +114,7 @@ function defaults(): AppConfig {
       password: env("UNIFI_PASSWORD", "") ?? "",
       site: env("UNIFI_SITE", "default") ?? "default",
       enabled: !!env("UNIFI_HOST"),
+      apiKey: env("UNIFI_API_KEY", "") ?? "",
     },
     retention: {
       retentionDays: num("RETENTION_DAYS", 30),
@@ -227,6 +230,7 @@ export class ConfigStore {
         site: this.cfg.unifi.site,
         enabled: this.cfg.unifi.enabled,
         hasPassword: !!this.cfg.unifi.password,
+        hasApiKey: !!this.cfg.unifi.apiKey,
       },
       retention: { ...this.cfg.retention },
       noiseFilter: { ...this.cfg.noiseFilter },

@@ -189,7 +189,11 @@ CREATE TABLE IF NOT EXISTS ip_enrichment (
   geo_fetched_at  INTEGER,
   abuse_score     INTEGER,
   abuse_reports   INTEGER,
-  abuse_fetched_at INTEGER
+  abuse_fetched_at INTEGER,
+  asn             TEXT,
+  org             TEXT,
+  ptr             TEXT,
+  meta_fetched_at INTEGER
 );
 
 -- ---- Local threat-feed cache (offline IP / CIDR blocklists) -------------
@@ -264,6 +268,27 @@ CREATE TABLE IF NOT EXISTS client_name_cache (
   last_seen_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cnc_updated ON client_name_cache(updated_at DESC);
+
+-- ---- Known / trusted addresses & devices --------------------------------
+-- Marked IPs, CIDRs and MACs are shown with a neutral "known" label and
+-- excluded from threat counts, analytics, risky-allowed and new-device views.
+CREATE TABLE IF NOT EXISTS known_targets (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind       TEXT NOT NULL CHECK(kind IN ('ip', 'cidr', 'mac')),
+  value      TEXT NOT NULL,
+  label      TEXT,
+  note       TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_known_kind_value ON known_targets(kind, value);
+
+-- ---- Saved firewall hunts (saved filter presets) --------------------------
+CREATE TABLE IF NOT EXISTS saved_hunts (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL,
+  query_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 
 
 

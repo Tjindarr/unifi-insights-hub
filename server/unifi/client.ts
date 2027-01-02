@@ -10,6 +10,7 @@ export type UnifiConfig = {
   user: string;
   password: string;
   site: string;
+  apiKey?: string;
 };
 
 type Cookies = { auth: string; csrf?: string };
@@ -78,6 +79,47 @@ export class UnifiClient {
       return path.slice("/proxy/network".length);
     }
     return path;
+  }
+
+  // ---- UniFi integration v1 (API-key auth) --------------------------------
+  // Used for read-only firewall policy visibility. Requires an X-API-Key from
+  // the UDR (Settings → Control Plane → Integrations → Create API Key).
+  private apiKeySiteId: string | null = null;
+
+  private async integration<T>(path: string): Promise<T> {
+    if (!this.cfg.apiKey) throw new Error("UniFi API key not configured");
+    const res = await fetch(`${this.base()}/proxy/network/integration/v1${path}`, {
+      headers: { "X-API-Key": this.cfg.apiKey, Accept: "application/json" },
+      dispatcher: agent,
+    });
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`UniFi API key rejected (HTTP ${res.status})`);
+    }
+    if (!res.ok) throw new Error(`UniFi API ${path} → HTTP ${res.status}`);
+    return (await res.json()) as T;
+  }
+
+  /** Read-only firewall policies via the integration v1 API. */
+  async firewallPolicies(): Promise<Array<Record<string, unknown>>> {
+    if (!this.cfg.apiKey) throw new Error("UniFi API key not configured (Settings → UniFi → API key)");
+    let siteId = this.apiKeySiteId;
+    if (!siteId) {
+      const sites = await this.integration<{ data?: Array<{ id?: string }> }>("/sites");
+      siteId = sites.data?.[0]?.id ?? null;
+      if (!siteId) throw new Error("No UniFi site found for this API key");
+      this.apiKeySiteId = siteId;
+    }
+    const out: Array<Record<string, unknown>> = [];
+    for (let offset = 0, guard = 0; guard < 25; guard++) {
+      const page = await this.integration<{ data?: Array<Record<string, unknown>>; totalCount?: number }>(
+        `/sites/${siteId}/firewall/policies?offset=${offset}&limit=200`,
+      );
+      const rows = page.data ?? [];
+      out.push(...rows);
+      offset += rows.length;
+      if (!rows.length || offset >= (page.totalCount ?? 0)) break;
+    }
+    return out;
   }
 
   private attemptLogin(path: "/api/auth/login" | "/api/login"): Promise<Response> {

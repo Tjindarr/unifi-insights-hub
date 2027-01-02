@@ -17,6 +17,40 @@ type Status = {
   consecutiveFailures?: number;
 };
 
+export type FirewallPolicySummary = {
+  id: string | null;
+  name: string;
+  enabled: boolean;
+  loggingEnabled: boolean;
+  action: string;
+  allowReturnTraffic: boolean;
+  sourceZoneId: string | null;
+  destinationZoneId: string | null;
+  index: number | null;
+  predefined?: boolean;
+};
+
+/** Normalize the integration v1 firewall/policies response shape. */
+export function normalizePolicies(raw: Array<Record<string, unknown>>): FirewallPolicySummary[] {
+  return raw.map((p) => {
+    const action = (p.action ?? {}) as Record<string, unknown>;
+    const source = (p.source ?? {}) as Record<string, unknown>;
+    const dest = (p.destination ?? {}) as Record<string, unknown>;
+    return {
+      id: p.id != null ? String(p.id) : null,
+      name: String(p.name ?? "(unnamed)"),
+      enabled: p.enabled !== false,
+      loggingEnabled: p.loggingEnabled === true,
+      action: String(action.type ?? "UNKNOWN").toUpperCase(),
+      allowReturnTraffic: action.allowReturnTraffic === true,
+      sourceZoneId: source.zoneId != null ? String(source.zoneId) : null,
+      destinationZoneId: dest.zoneId != null ? String(dest.zoneId) : null,
+      index: typeof p.index === "number" ? p.index : null,
+      predefined: p.predefined === true || undefined,
+    };
+  });
+}
+
 export class UnifiManager {
   private timer: NodeJS.Timeout | null = null;
   private client: UnifiClient | null = null;
@@ -51,8 +85,9 @@ export class UnifiManager {
     return { ok: true, ...(await this.client.speedtest()) };
   }
 
-  apply(cfg: { enabled: boolean; host: string; user: string; password: string; site: string }) {
+  apply(cfg: { enabled: boolean; host: string; user: string; password: string; site: string; apiKey?: string }) {
     this.stop();
+    this.policyCache = null;
     const configured = !!(cfg.host && cfg.user && cfg.password);
     this.status = { ...this.status, enabled: cfg.enabled, configured };
     if (!cfg.enabled || !configured) {
@@ -64,6 +99,7 @@ export class UnifiManager {
       user: cfg.user,
       password: cfg.password,
       site: cfg.site || "default",
+      apiKey: cfg.apiKey || undefined,
     });
     this.catalogLastFetch = 0;
     void this.poll();
@@ -74,6 +110,26 @@ export class UnifiManager {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.client = null;
+  }
+
+  private policyCache: { at: number; policies: FirewallPolicySummary[] } | null = null;
+
+  /** Read-only firewall policies with a short cache (API-key path). */
+  async firewallPolicies(force = false): Promise<{ ok: boolean; policies?: FirewallPolicySummary[]; error?: string }> {
+    if (!this.client) {
+      return { ok: false, error: "UniFi poller is not running. Check Settings → UniFi and make sure it is enabled." };
+    }
+    if (!force && this.policyCache && Date.now() - this.policyCache.at < 5 * 60_000) {
+      return { ok: true, policies: this.policyCache.policies };
+    }
+    try {
+      const raw = await this.client.firewallPolicies();
+      const policies = normalizePolicies(raw);
+      this.policyCache = { at: Date.now(), policies };
+      return { ok: true, policies };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   private async poll() {
