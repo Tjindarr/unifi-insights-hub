@@ -21,7 +21,15 @@ describe("analytics", () => {
         client_mac TEXT, src_ip TEXT, src_port INTEGER, dst_ip TEXT, dst_port INTEGER,
         proto TEXT, vap TEXT, rssi INTEGER, reason TEXT, raw_json TEXT
       );
+      CREATE TABLE ip_enrichment (ip TEXT PRIMARY KEY, cc TEXT, country TEXT);
+      CREATE TABLE known_targets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, value TEXT, label TEXT, note TEXT, created_at INTEGER
+      );
     `);
+    const insGeo = db.prepare("INSERT INTO ip_enrichment (ip, cc, country) VALUES (?, ?, ?)");
+    insGeo.run("162.219.178.250", "RU", "Russia");
+    insGeo.run("109.205.211.45", "NL", "Netherlands");
+    insGeo.run("93.184.216.34", "US", "United States");
     const ins = db.prepare(`INSERT INTO firewall_events
       (time, rule, action, event_type, message_type, client_mac, src_ip, src_port, dst_ip, dst_port, proto, raw_json)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
@@ -30,6 +38,8 @@ describe("analytics", () => {
     // window across 3 ports.
     ins.run(now - 48 * H, "Block All Traffic", "deny", null, null, null, "162.219.178.250", 4444, "83.253.187.68", 23, "TCP", null);
     ins.run(now - 30 * H, "Block All Traffic", "deny", null, null, null, "162.219.178.250", 4445, "83.253.187.68", 22, "TCP", null);
+    // Previous 1h window row (for week-over-week comparison / previous countries).
+    ins.run(now - 90 * M, "Block All Traffic", "deny", null, null, null, "162.219.178.250", 4446, "83.253.187.68", 23, "TCP", null);
     ins.run(now - 10 * M, "Block All Traffic", "deny", null, null, null, "162.219.178.250", 4447, "83.253.187.68", 23, "TCP", null);
     ins.run(now - 9 * M, "Block All Traffic", "deny", null, null, null, "162.219.178.250", 4448, "83.253.187.68", 23, "TCP", null);
     ins.run(now - 8 * M, "Block All Traffic", "deny", null, null, null, "162.219.178.250", 4446, "83.253.187.68", 23, "TCP", null);
@@ -74,8 +84,25 @@ describe("analytics", () => {
     expect(r.newSources.map((s) => s.ip)).toEqual(["109.205.211.45"]);
     expect(r.totals.newSources).toBe(1);
 
-    expect(r.topPorts[0]).toMatchObject({ port: 23, proto: "tcp", hits: 5 });
-    expect(r.topRules[0]).toMatchObject({ rule: "Block All Traffic", action: "deny", hits: 7 });    expect(r.topRules.some((x) => x.rule === "STA-TRACKER")).toBe(false);
+    expect(r.topPorts[0]).toMatchObject({ port: 23, proto: "tcp", hits: 5, prevHits: 1 });
+    expect(r.topRules[0]).toMatchObject({ rule: "Block All Traffic", action: "deny", hits: 7 });
+    expect(r.topRules.some((x) => x.rule === "STA-TRACKER")).toBe(false);
+
+    // Week-over-week context: previous window had 1 RU blocked hit; NL is new.
+    expect(r.previous.events).toBe(1);
+    expect(r.previous.blocked).toBe(1);
+    expect(r.newCountries.map((c) => c.cc)).toEqual(["NL"]);
+    expect(r.newCountries[0].hits).toBe(2);
+  });
+
+  it("excludes known/trusted IPs from source lists, countries and counts", () => {
+    db.prepare("INSERT INTO known_targets (kind, value, label, created_at) VALUES ('ip', ?, 'work scanner', ?)")
+      .run("162.219.178.250", now);
+    const r = analytics(db, { since: now - H, until: now + 1000 });
+    expect(r.topTalkers.map((t) => t.ip)).toEqual(["109.205.211.45"]);
+    expect(r.totals.externalSources).toBe(1);
+    expect(r.newCountries.map((c) => c.cc)).toEqual(["NL"]);
+    expect(r.totals.events).toBe(8); // raw totals still count events
   });
 
   it("honours the time window and newWithinMs", () => {

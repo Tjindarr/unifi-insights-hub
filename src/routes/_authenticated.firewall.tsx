@@ -6,7 +6,9 @@ import { ChevronRight, Pause, Play, Search, ShieldAlert } from "lucide-react";
 import { PageHeader, SeverityDot } from "@/components/app-shell";
 import { DemoBadge } from "@/components/demo-badge";
 import { ClientDrawer } from "@/components/client-drawer";
+import { IpDrawer } from "@/components/ip-drawer";
 import { Input } from "@/components/ui/input";
+import { apiFetch } from "@/lib/auth";
 import { useFirewall, useFirewallByMinute } from "@/lib/live";
 import { TIME_RANGES, useUI, type TimeRangeKey } from "@/lib/ui-store";
 import { deauthReasonMap } from "@/lib/mock-extra";
@@ -28,7 +30,15 @@ export const Route = createFileRoute("/_authenticated/firewall")({
 });
 
 type ActionFilter = "all" | "allow" | "block" | "drop" | "failure" | "success";
-type ThreatFilter = "all" | "high" | "medium" | "low" | "clean" | "unknown";
+type ThreatFilter = "all" | "high" | "medium" | "low" | "clean" | "unknown" | "known";
+
+type HuntQuery = {
+  q?: string; srcQ?: string; dstQ?: string; portQ?: string;
+  proto?: "all" | "tcp" | "udp" | "icmp";
+  action?: ActionFilter;
+  threat?: ThreatFilter;
+  range?: TimeRangeKey;
+};
 
 const TIER_STYLE: Record<ReturnType<typeof ipThreatTier>, string> = {
   high: "bg-severity-error/20 text-severity-error border-severity-error/30",
@@ -36,12 +46,26 @@ const TIER_STYLE: Record<ReturnType<typeof ipThreatTier>, string> = {
   low: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20",
   clean: "bg-chart-2/15 text-chart-2 border-chart-2/30",
   unknown: "bg-secondary/40 text-muted-foreground border-border",
+  known: "bg-secondary/50 text-muted-foreground border-border",
 };
 
 function ThreatChip({ info }: { info?: IpInfo }) {
   const tier = ipThreatTier(info);
   if (tier === "unknown") {
     return <span className="text-[10px] text-muted-foreground">no threat data</span>;
+  }
+  if (tier === "known") {
+    return (
+      <span
+        className={cn(
+          "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] uppercase tracking-wider font-medium",
+          TIER_STYLE.known,
+        )}
+        title="Marked as known / trusted — excluded from threat counts and analytics"
+      >
+        known{info?.known?.label ? ` · ${info.known.label}` : ""}
+      </span>
+    );
   }
   const feeds = info?.threatFeeds ?? [];
   const label = feeds.length
@@ -69,11 +93,19 @@ function ThreatChip({ info }: { info?: IpInfo }) {
   );
 }
 
-function GeoCell({ ip, info }: { ip: string; info?: IpInfo }) {
+function GeoCell({ ip, info, onOpen }: { ip: string; info?: IpInfo; onOpen?: (ip: string) => void }) {
   return (
     <span className="inline-flex items-center gap-1.5 text-[11px]">
       <span className="text-base leading-none">{ccToFlag(info?.cc)}</span>
-      <span className="font-mono">{ip}</span>
+      <span
+        className={cn("font-mono", onOpen && "cursor-pointer hover:underline hover:text-primary")}
+        onClick={(ev) => {
+          if (!onOpen) return;
+          ev.stopPropagation();
+          onOpen(ip);
+        }}
+        title={onOpen ? "Open IP drilldown" : undefined}
+      >{ip}</span>
       {info?.city && info?.country && (
         <span className="text-muted-foreground">
           · {info.city}, {info.country}
@@ -105,6 +137,49 @@ function formatWindow(ms: number): string {
   const remH = h % 24;
   return remH ? `${d}d ${remH}h` : `${d}d`;
 }
+
+function readHuntParams(): HuntQuery {
+  if (typeof window === "undefined") return {};
+  const sp = new URLSearchParams(window.location.search);
+  const out: HuntQuery = {};
+  const str = (k: string) => (sp.get(k) ? sp.get(k)! : undefined);
+  out.q = str("q"); out.srcQ = str("src"); out.dstQ = str("dst"); out.portQ = str("port");
+  const proto = sp.get("proto");
+  if (proto && ["all", "tcp", "udp", "icmp"].includes(proto)) out.proto = proto as HuntQuery["proto"];
+  const action = sp.get("action");
+  if (action && ["all", "allow", "block", "drop", "failure", "success"].includes(action)) out.action = action as ActionFilter;
+  const threat = sp.get("threat");
+  if (threat && ["all", "high", "medium", "low", "clean", "unknown", "known"].includes(threat)) out.threat = threat as ThreatFilter;
+  const range = sp.get("range");
+  if (range && TIME_RANGES.some((r) => r.key === range)) out.range = range as TimeRangeKey;
+  // drop undefined keys
+  for (const k of Object.keys(out) as (keyof HuntQuery)[]) if (out[k] === undefined) delete out[k];
+  return out;
+}
+
+function writeHuntParams(q: HuntQuery) {
+  if (typeof window === "undefined") return;
+  const sp = new URLSearchParams();
+  if (q.q) sp.set("q", q.q);
+  if (q.srcQ) sp.set("src", q.srcQ);
+  if (q.dstQ) sp.set("dst", q.dstQ);
+  if (q.portQ) sp.set("port", q.portQ);
+  if (q.proto && q.proto !== "all") sp.set("proto", q.proto);
+  if (q.action && q.action !== "all") sp.set("action", q.action);
+  if (q.threat && q.threat !== "all") sp.set("threat", q.threat);
+  if (q.range && q.range !== "1h") sp.set("range", q.range);
+  const qs = sp.toString();
+  window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+}
+
+
+const BUILTIN_HUNTS: Array<{ id: string; name: string; query: HuntQuery }> = [
+  { id: "ssh", name: "SSH attacks (port 22)", query: { portQ: "22", proto: "tcp", action: "block" } },
+  { id: "telnet", name: "Telnet probes (port 23)", query: { portQ: "23", action: "block" } },
+  { id: "smb", name: "SMB probes (port 445)", query: { portQ: "445", action: "block" } },
+  { id: "high-threat", name: "High-threat sources", query: { threat: "high" } },
+  { id: "allow-https", name: "Allowed outbound HTTPS", query: { portQ: "443", action: "allow" } },
+];
 
 function FirewallPage() {
   const [limit, setLimit] = useState<LimitOpt>(1000);
@@ -198,15 +273,83 @@ function FirewallPage() {
     untilMs: customActive ? untilMs : undefined,
   });
 
-  const [q, setQ] = useState("");
-  const [srcQ, setSrcQ] = useState("");
-  const [dstQ, setDstQ] = useState("");
-  const [portQ, setPortQ] = useState("");
-  const [proto, setProto] = useState<"all" | "tcp" | "udp" | "icmp">("all");
-  const [action, setAction] = useState<ActionFilter>("all");
-  const [threat, setThreat] = useState<ThreatFilter>("all");
+  const initialHunt = useMemo(() => readHuntParams(), []);
+  const [q, setQ] = useState(initialHunt.q ?? "");
+  const [srcQ, setSrcQ] = useState(initialHunt.srcQ ?? "");
+  const [dstQ, setDstQ] = useState(initialHunt.dstQ ?? "");
+  const [portQ, setPortQ] = useState(initialHunt.portQ ?? "");
+  const [proto, setProto] = useState<"all" | "tcp" | "udp" | "icmp">(initialHunt.proto ?? "all");
+  const [action, setAction] = useState<ActionFilter>(initialHunt.action ?? "all");
+  const [threat, setThreat] = useState<ThreatFilter>(initialHunt.threat ?? "all");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [clientDrawer, setClientDrawer] = useState<string | null>(null);
+  const [ipDrawer, setIpDrawer] = useState<string | null>(null);
+  const [hunts, setHunts] = useState<Array<{ id: number; name: string; query: HuntQuery }>>([]);
+  const [selectedHuntId, setSelectedHuntId] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (initialHunt.range) setRange(initialHunt.range);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function loadHunts() {
+    try {
+      const r = await apiFetch("/api/hunts");
+      if (r.ok) {
+        const j = await r.json() as { hunts?: Array<{ id: number; name: string; query: HuntQuery }> };
+        setHunts(j.hunts ?? []);
+      }
+    } catch { /* preview */ }
+  }
+  useEffect(() => { void loadHunts(); }, []);
+
+  function applyHunt(query: HuntQuery) {
+    setQ(query.q ?? "");
+    setSrcQ(query.srcQ ?? "");
+    setDstQ(query.dstQ ?? "");
+    setPortQ(query.portQ ?? "");
+    setProto(query.proto ?? "all");
+    setAction(query.action ?? "all");
+    setThreat(query.threat ?? "all");
+    if (query.range) setRange(query.range);
+    clearCustom();
+    writeHuntParams(query);
+  }
+
+  async function saveCurrentHunt() {
+    const name = window.prompt("Name this hunt (saved filter preset):");
+    if (!name || !name.trim()) return;
+    const query: HuntQuery = {
+      q: q || undefined, srcQ: srcQ || undefined, dstQ: dstQ || undefined, portQ: portQ || undefined,
+      proto, action, threat, range,
+    };
+    try {
+      const r = await apiFetch("/api/hunts", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), query }),
+      });
+      if (r.ok) {
+        const j = await r.json() as { id?: number; hunts?: typeof hunts };
+        if (j.hunts) setHunts(j.hunts);
+        if (j.id) setSelectedHuntId(j.id);
+        writeHuntParams(query);
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function deleteSelectedHunt() {
+    if (!selectedHuntId) return;
+    if (!window.confirm("Delete this saved hunt?")) return;
+    try {
+      const r = await apiFetch(`/api/hunts/${selectedHuntId}`, { method: "DELETE" });
+      if (r.ok) {
+        const j = await r.json() as { hunts?: typeof hunts };
+        setHunts(j.hunts ?? []);
+        setSelectedHuntId(null);
+      }
+    } catch { /* ignore */ }
+  }
 
   // Pre-filter: this page only deals with iptables / firewall-rule hits.
   // Wi-Fi / STA / device events live on the Internal events page.
@@ -291,6 +434,49 @@ function FirewallPage() {
           <div className="flex items-center gap-2 flex-wrap justify-end max-w-[760px]">
             <DemoBadge isLive={isLive} />
             <select
+              value=""
+              onChange={(e) => {
+                const v = e.target.value;
+                if (!v) return;
+                if (v.startsWith("builtin:")) {
+                  const b = BUILTIN_HUNTS.find((x) => x.id === v.slice(8));
+                  if (b) { setSelectedHuntId(null); applyHunt(b.query); }
+                } else if (v.startsWith("saved:")) {
+                  const id = Number(v.slice(6));
+                  const h = hunts.find((x) => x.id === id);
+                  if (h) { setSelectedHuntId(id); applyHunt(h.query); }
+                }
+              }}
+              className="h-8 rounded-md border border-border bg-card px-2 text-xs max-w-[180px]"
+              title="Apply a saved hunt or built-in preset"
+            >
+              <option value="">Hunts…</option>
+              <optgroup label="Built-in">
+                {BUILTIN_HUNTS.map((h) => <option key={h.id} value={`builtin:${h.id}`}>{h.name}</option>)}
+              </optgroup>
+              {hunts.length > 0 && (
+                <optgroup label="Saved">
+                  {hunts.map((h) => <option key={h.id} value={`saved:${h.id}`}>{h.name}</option>)}
+                </optgroup>
+              )}
+            </select>
+            <button
+              onClick={saveCurrentHunt}
+              className="px-2.5 py-1.5 rounded-md border border-border text-xs text-muted-foreground hover:bg-secondary/60"
+              title="Save the current filters as a hunt (also copied to the URL)"
+            >
+              Save view
+            </button>
+            {selectedHuntId != null && (
+              <button
+                onClick={deleteSelectedHunt}
+                className="px-2 py-1.5 rounded-md border border-border text-xs text-severity-error hover:bg-severity-error/10"
+                title="Delete the selected saved hunt"
+              >
+                Delete hunt
+              </button>
+            )}
+            <select
               value={limit}
               onChange={(e) => setLimit(Number(e.target.value) as LimitOpt)}
               className="h-8 rounded-md border border-border bg-card px-2 text-xs"
@@ -348,6 +534,7 @@ function FirewallPage() {
               <option value="low">Low</option>
               <option value="clean">Clean</option>
               <option value="unknown">Unknown</option>
+              <option value="known">Known / trusted</option>
             </select>
             <select
               value={proto}
@@ -610,7 +797,7 @@ function FirewallPage() {
                       <div>{summary}</div>
                       {ext && (
                         <div className="flex flex-wrap items-center gap-2">
-                          <GeoCell ip={ext} info={info} />
+                          <GeoCell ip={ext} info={info} onOpen={setIpDrawer} />
                           <ThreatChip info={info} />
                         </div>
                       )}
@@ -641,6 +828,7 @@ function FirewallPage() {
         </div>
       </div>
       <ClientDrawer id={clientDrawer} onClose={() => setClientDrawer(null)} />
+      <IpDrawer ip={ipDrawer} onClose={() => setIpDrawer(null)} />
     </div>
   );
 }

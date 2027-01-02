@@ -43,7 +43,14 @@ async function buildFixture(feedIps: string[] = []): Promise<Fixture> {
     );
     CREATE TABLE ip_enrichment (
       ip TEXT PRIMARY KEY, country TEXT, cc TEXT, city TEXT, isp TEXT,
+      asn TEXT, org TEXT, ptr TEXT, meta_fetched_at INTEGER,
       geo_fetched_at INTEGER, abuse_score INTEGER, abuse_reports INTEGER, abuse_fetched_at INTEGER
+    );
+    CREATE TABLE known_targets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, value TEXT, label TEXT, note TEXT, created_at INTEGER
+    );
+    CREATE TABLE saved_hunts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, query_json TEXT, created_at INTEGER
     );
     CREATE TABLE client_name_cache (mac TEXT PRIMARY KEY, name TEXT);
     CREATE TABLE internal_events (

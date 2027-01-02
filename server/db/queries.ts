@@ -18,6 +18,13 @@ export function openDb(path: string) {
   db.pragma("foreign_keys = ON");
   const schema = readFileSync(join(here, "schema.sql"), "utf8");
   db.exec(schema);
+  // Lightweight additive migrations (SQLite has no ADD COLUMN IF NOT EXISTS).
+  ensureColumns(db, "ip_enrichment", {
+    asn: "TEXT",
+    org: "TEXT",
+    ptr: "TEXT",
+    meta_fetched_at: "INTEGER",
+  });
   // Backfill the firewall FTS mirror the first time it appears (for DBs that
   // pre-date the FTS index). O(1) existence checks avoid scanning large tables on boot.
   try {
@@ -28,6 +35,26 @@ export function openDb(path: string) {
     }
   } catch { /* best-effort */ }
   return db;
+}
+
+/** Add columns that are missing on pre-existing tables (idempotent). */
+function ensureColumns(
+  db: Database.Database,
+  table: string,
+  columns: Record<string, string>,
+) {
+  try {
+    const existing = new Set(
+      (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name),
+    );
+    for (const [name, decl] of Object.entries(columns)) {
+      if (!existing.has(name)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${decl}`);
+      }
+    }
+  } catch {
+    /* best-effort migration */
+  }
 }
 
 // Translate a free-text search box into a safe FTS5 MATCH expression.

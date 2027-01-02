@@ -723,11 +723,13 @@ export type AnalyticsResult = {
     newSources: number;
     distinctPorts: number;
   };
+  previous?: { events: number; blocked: number; since: number; until: number };
   topTalkers: AnalyticsSourceRow[];
   repeatOffenders: AnalyticsSourceRow[];
-  topPorts: { port: number; proto: string; hits: number; distinctSources: number }[];
+  topPorts: { port: number; proto: string; hits: number; prevHits?: number; distinctSources: number }[];
   topRules: { rule: string; action: string; hits: number; lastSeen: number }[];
   newSources: AnalyticsNewSource[];
+  newCountries?: { cc: string; country: string | null; hits: number }[];
 };
 
 const emptyAnalytics: AnalyticsResult = {
@@ -747,5 +749,150 @@ export function useAnalytics(range: TimeRangeKey = "24h"): Live<AnalyticsResult>
     () => getJson<AnalyticsResult>(`/api/analytics?rangeMs=${spec.windowMs}`),
     emptyAnalytics,
     30_000,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// IP drilldown / risky allowed / threat map / new devices / changes / policies
+// ---------------------------------------------------------------------------
+
+export type IpDetailData = {
+  ok: boolean;
+  ip: string;
+  known: { id: number; kind: string; value: string; label: string | null; note: string | null } | null;
+  geo: {
+    country: string | null; cc: string | null; city: string | null; isp: string | null;
+    asn: string | null; org: string | null; ptr: string | null; fetchedAt: number | null;
+  };
+  abuse: { score: number | null; reports: number | null; fetchedAt: number | null };
+  feedSources: string[];
+  stats: {
+    events: number; blocked: number; allowed: number;
+    firstSeen: number | null; lastSeen: number | null; distinctPorts: number;
+  };
+  topPorts: { port: number; proto: string; hits: number }[];
+  recentEvents: Array<{
+    id: number; time: number; rule: string | null; action: string | null;
+    eventType: string | null; messageType: string | null;
+    srcIp: string | null; srcPort: number | null; dstIp: string | null; dstPort: number | null;
+    proto: string | null; clientMac: string | null; clientName: string | null; reason: string | null;
+  }>;
+};
+
+export function useIpDetail(ip: string | null) {
+  return useQuery<IpDetailData | null>({
+    queryKey: ["ip-detail", ip],
+    enabled: !!ip,
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
+    queryFn: async () => {
+      const r = await apiFetch(`/api/ip/${encodeURIComponent(ip!)}`);
+      if (!r.ok) return null;
+      return (await r.json()) as IpDetailData;
+    },
+  });
+}
+
+export type RiskyAllowedRow = {
+  ip: string; hits: number; firstSeen: number; lastSeen: number;
+  ports: number[]; protos: string[];
+  country: string | null; cc: string | null; org: string | null; asn: string | null;
+  abuseScore: number | null; feedSources: string[];
+};
+
+export type RiskyAllowedResult = {
+  ok: boolean;
+  window: { since: number; until: number };
+  minScore: number;
+  totalAllowEvents: number;
+  rows: RiskyAllowedRow[];
+};
+
+const emptyRisky: RiskyAllowedResult = {
+  ok: true, window: { since: 0, until: 0 }, minScore: 40, totalAllowEvents: 0, rows: [],
+};
+
+export function useRiskyAllowed(range: TimeRangeKey = "24h"): Live<RiskyAllowedResult> {
+  const spec = bucketSpecForRange(range);
+  return useLive<RiskyAllowedResult>(
+    `risky-allowed:${range}`,
+    () => getJson<RiskyAllowedResult>(`/api/risky-allowed?rangeMs=${spec.windowMs}`),
+    emptyRisky,
+    30_000,
+  );
+}
+
+export type MapCountry = { cc: string; country: string | null; blocked: number; allowed: number; total: number };
+export type ThreatMapResult = {
+  ok: boolean;
+  window: { since: number; until: number };
+  countries: MapCountry[];
+  blockedTotal: number;
+  allowedTotal: number;
+};
+const emptyMap: ThreatMapResult = {
+  ok: true, window: { since: 0, until: 0 }, countries: [], blockedTotal: 0, allowedTotal: 0,
+};
+export function useThreatMap(range: TimeRangeKey = "24h"): Live<ThreatMapResult> {
+  const spec = bucketSpecForRange(range);
+  return useLive<ThreatMapResult>(
+    `threat-map:${range}`,
+    () => getJson<ThreatMapResult>(`/api/map?rangeMs=${spec.windowMs}`),
+    emptyMap,
+    30_000,
+  );
+}
+
+export type NewDeviceRow = {
+  mac: string; name: string | null; hostname: string | null; ip: string | null;
+  vendor: string | null; firstSeen: number; lastSeen: number; events: number;
+};
+export type NewDevicesResult = {
+  ok: boolean; since: number; until: number; devices: NewDeviceRow[];
+  oui?: { loaded: boolean; entries: number; lastError: string | null } | null;
+};
+const emptyDevices: NewDevicesResult = { ok: true, since: 0, until: 0, devices: [], oui: null };
+export function useNewDevices(range: TimeRangeKey = "24h"): Live<NewDevicesResult> {
+  const spec = bucketSpecForRange(range);
+  return useLive<NewDevicesResult>(
+    `new-devices:${range}`,
+    () => getJson<NewDevicesResult>(`/api/new-devices?rangeMs=${spec.windowMs}`),
+    emptyDevices,
+    30_000,
+  );
+}
+
+export type ConfigChangeRow = {
+  id: number; time: number; actor: string | null; eventType: string;
+  reason: string | null; source: string;
+};
+export function useConfigChanges(q: string): Live<ConfigChangeRow[]> {
+  const qs = new URLSearchParams({ limit: "200" });
+  if (q.trim()) qs.set("q", q.trim());
+  return useLive<ConfigChangeRow[]>(
+    `changes:${q}`,
+    () => getJson<{ ok: boolean; changes: ConfigChangeRow[] }>(`/api/changes?${qs.toString()}`).then((r) => r?.changes ?? null),
+    [],
+    30_000,
+  );
+}
+
+export type UnifiPolicy = {
+  id: string | null; name: string; enabled: boolean; loggingEnabled: boolean;
+  action: string; allowReturnTraffic: boolean;
+  sourceZoneId: string | null; destinationZoneId: string | null;
+  index: number | null; predefined?: boolean;
+  hits: number; lastHitAt: number | null;
+};
+export type UnifiPoliciesResult = {
+  ok: boolean; error?: string; policies: UnifiPolicy[]; generatedAt?: number;
+};
+const emptyPolicies: UnifiPoliciesResult = { ok: true, policies: [] };
+export function useUnifiPolicies(): Live<UnifiPoliciesResult> {
+  return useLive<UnifiPoliciesResult>(
+    "unifi-policies",
+    () => getJson<UnifiPoliciesResult>("/api/unifi/policies"),
+    emptyPolicies,
+    60_000,
   );
 }

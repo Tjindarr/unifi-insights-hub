@@ -44,14 +44,21 @@ export type IpInfo = {
   cc?: string;
   city?: string;
   isp?: string;
+  asn?: string;
+  org?: string;
+  ptr?: string;
   abuseScore?: number;
   abuseReports?: number;
   /** Local blocklist feed ids that flag this IP (reported separately from abuseScore). */
   threatFeeds?: string[];
+  /** Marked as known/trusted in Settings. */
+  known?: { label: string | null; kind: string } | null;
 };
 
+export type ThreatTier = "unknown" | "clean" | "low" | "medium" | "high" | "known";
+
 /** Threat tier derived from AbuseIPDB confidence score (0..100). */
-export function threatTier(score?: number): "unknown" | "clean" | "low" | "medium" | "high" {
+export function threatTier(score?: number): Exclude<ThreatTier, "known"> {
   if (score == null) return "unknown";
   if (score >= 75) return "high";
   if (score >= 40) return "medium";
@@ -63,8 +70,10 @@ export function threatTier(score?: number): "unknown" | "clean" | "low" | "mediu
  * Effective threat tier for an IP, used for display and filtering. A local
  * blocklist hit counts as high on its own, even when AbuseIPDB has no
  * confidence score (feed matches are never written as a fake 100% score).
+ * Known/trusted targets always show as neutral "known".
  */
-export function ipThreatTier(info?: Pick<IpInfo, "abuseScore" | "threatFeeds">): ReturnType<typeof threatTier> {
+export function ipThreatTier(info?: Pick<IpInfo, "abuseScore" | "threatFeeds" | "known">): ThreatTier {
+  if (info?.known) return "known";
   if (info?.threatFeeds?.length) return "high";
   return threatTier(info?.abuseScore);
 }

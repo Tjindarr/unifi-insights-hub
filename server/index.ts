@@ -44,6 +44,7 @@ import { ConfigStore } from "./config.ts";
 import { ThreatFeedManager } from "./threat/feeds.ts";
 import { EnrichmentWorker } from "./threat/enrichment.ts";
 import { FirewallLogExporter } from "./export/firewall-log.ts";
+import { OuiLookup } from "./oui.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const env = (k: string, fallback?: string) => process.env[k] ?? fallback;
@@ -61,6 +62,8 @@ const config = new ConfigStore(CONFIG_PATH);
 const bootT0 = Date.now();
 const db = openDb(DB_PATH);
 console.log(`[boot] opened ${DB_PATH} in ${Date.now() - bootT0}ms`);
+const oui = new OuiLookup(join(dirname(DB_PATH), "oui.csv"), { logger: (m) => console.log(m) });
+oui.init();
 const insertSyslog = makeSyslogInsert(db);
 const insertFirewall = makeFirewallInsert(db);
 const enrichers = makeEnricherInserts(db);
@@ -309,6 +312,7 @@ await registerApi(app, {
   threatFeeds,
   exporter,
   enrichment,
+  oui,
   disableAuth: DISABLE_AUTH,
 });
 

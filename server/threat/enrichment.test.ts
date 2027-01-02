@@ -19,7 +19,11 @@ function makeDb() {
     );
     CREATE TABLE ip_enrichment (
       ip TEXT PRIMARY KEY, country TEXT, cc TEXT, city TEXT, isp TEXT,
-      geo_fetched_at INTEGER, abuse_score INTEGER, abuse_reports INTEGER, abuse_fetched_at INTEGER
+      geo_fetched_at INTEGER, abuse_score INTEGER, abuse_reports INTEGER, abuse_fetched_at INTEGER,
+      asn TEXT, org TEXT, ptr TEXT, meta_fetched_at INTEGER
+    );
+    CREATE TABLE known_targets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, value TEXT, label TEXT, note TEXT, created_at INTEGER
     );
   `);
   return db;
@@ -77,6 +81,8 @@ function fakeFetch(calls: FetchCall[], opts: FakeOpts = {}) {
             countryCode: "RU",
             city: "Moscow",
             isp: "Some ISP",
+            org: "Example Org",
+            as: "AS15169 Example Org",
           })),
         ),
         { status: 200, headers: { "content-type": "application/json" } },
@@ -155,6 +161,7 @@ describe("EnrichmentWorker", () => {
         blockErrors: opts.fake?.blockErrors,
       }),
       resolveAbuseKey: () => "test-key",
+      reverseDns: async () => "",
       intervalMs: 60_000,
       initialDelayMs: 60_000,
       logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
@@ -213,9 +220,9 @@ describe("EnrichmentWorker", () => {
   it("respects the 30-day cache TTL for geo and abuse lookups", async () => {
     insertFw(db, "198.51.100.20");
     db.prepare(
-      `INSERT INTO ip_enrichment (ip, country, cc, city, isp, geo_fetched_at, abuse_score, abuse_reports, abuse_fetched_at)
-       VALUES (?, 'Russia', 'RU', 'Moscow', 'ISP', ?, 50, 2, ?)`,
-    ).run("198.51.100.20", NOW - 10 * DAY, NOW - 10 * DAY);
+      `INSERT INTO ip_enrichment (ip, country, cc, city, isp, geo_fetched_at, abuse_score, abuse_reports, abuse_fetched_at, meta_fetched_at)
+       VALUES (?, 'Russia', 'RU', 'Moscow', 'ISP', ?, 50, 2, ?, ?)`,
+    ).run("198.51.100.20", NOW - 10 * DAY, NOW - 10 * DAY, NOW - 10 * DAY);
 
     // 10 days old is still fresh under the 30-day default.
     const calls: FetchCall[] = [];
@@ -349,6 +356,41 @@ describe("EnrichmentWorker", () => {
     const calls2: FetchCall[] = [];
     const worker2 = makeWorker({ calls: calls2, cfgOver: { autoEnrichMaxPerHour: 0, checkBlockPerDay: 0 } });
     expect(await worker2.tick()).toEqual({ geo: 0, abuse: 0 });
+  });
+
+  it("skips known/trusted IPs even when they hit the firewall", async () => {
+    insertFw(db, "203.0.113.77");
+    db.prepare("INSERT INTO known_targets (kind, value, label, note, created_at) VALUES ('ip', '203.0.113.77', 'work scanner', NULL, ?)")
+      .run(NOW);
+    const calls: FetchCall[] = [];
+    const worker = makeWorker({ calls });
+    expect(await worker.tick()).toEqual({ geo: 0, abuse: 0 });
+    expect(calls).toHaveLength(0);
+    expect(db.prepare("SELECT * FROM ip_enrichment WHERE ip = '203.0.113.77'").get()).toBeUndefined();
+  });
+
+  it("stores ASN/org and reverse DNS from GeoIP enrichment", async () => {
+    insertFw(db, "198.51.100.20");
+    const calls: FetchCall[] = [];
+    const worker = new EnrichmentWorker({
+      db: db as never,
+      getConfig: () => cfg(),
+      threatFeeds: { lookup: () => null },
+      fetchFn: fakeFetch(calls),
+      resolveAbuseKey: () => "test-key",
+      reverseDns: async (ip) => (ip === "198.51.100.20" ? "host.example.test" : ""),
+      intervalMs: 60_000,
+      initialDelayMs: 60_000,
+      logger: { info: () => {}, warn: () => {} },
+    });
+    await worker.tick();
+    const row = db.prepare("SELECT asn, org, ptr, meta_fetched_at FROM ip_enrichment WHERE ip = '198.51.100.20'").get() as {
+      asn: string | null; org: string | null; ptr: string | null; meta_fetched_at: number | null;
+    };
+    expect(row.asn).toBe("AS15169 Example Org");
+    expect(row.org).toBe("Example Org");
+    expect(row.ptr).toBe("host.example.test");
+    expect(row.meta_fetched_at).toBeGreaterThan(0);
   });
 
   it("does nothing when autoEnrich is disabled", async () => {
