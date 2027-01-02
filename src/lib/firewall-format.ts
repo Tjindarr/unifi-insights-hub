@@ -50,6 +50,7 @@ const EVENT_TYPE_LABEL: Record<string, string> = {
   sta_assoc_failure: "Connection failed",
   sta_auth: "Authenticated",
   sta_auth_success: "Authentication succeeded",
+  sta_authenticated: "Authenticated",
   sta_auth_failure: "Authentication failed",
   sta_leave: "Disconnected",
   sta_disconnect: "Disconnected",
@@ -87,6 +88,7 @@ const EVENT_TYPE_LABEL: Record<string, string> = {
   admin_login: "Admin login",
   admin_logout: "Admin logout",
   admin_login_failed: "Admin login failed",
+  network_accessed: "Network accessed",
   threat_detected: "Threat detected",
   ips_alert: "IPS alert",
   ids_alert: "IDS alert",
@@ -139,6 +141,50 @@ function ssidFromVap(vap?: string | null): string | null {
  */
 export function describeFirewallEvent(e: FirewallEvent): string {
   const raw = (e.raw ?? {}) as Record<string, unknown>;
+  const evType = normalizeKey(e.eventType);
+
+  // ---- UniFi CEF admin audit (Network Accessed) ----
+  if (evType === "network_accessed") {
+    const admin = (raw.UNIFIadmin as string) || "unknown";
+    const via = (raw.UNIFIaccessMethod as string) || "unknown";
+    const src = raw.src ? ` from ${raw.src}` : "";
+    return `UniFi Network accessed via ${via} by ${admin}${src}`;
+  }
+
+  // ---- UniFi CEF Wi-Fi client events (connected/roamed/disconnected) ----
+  if (evType.startsWith("wifi_client_")) {
+    const action = labelFor(e.eventType) ?? e.eventType ?? "Wi-Fi event";
+    const parts: string[] = [action];
+    const connectedTo = raw.UNIFIconnectedToDeviceName as string | undefined;
+    const lastConnectedTo = raw.UNIFIlastConnectedToDeviceName as string | undefined;
+    if (evType === "wifi_client_roamed" && lastConnectedTo && connectedTo) {
+      parts.push(`${lastConnectedTo} → ${connectedTo}`);
+    } else if (connectedTo) {
+      parts.push(`on ${connectedTo}`);
+    } else if (lastConnectedTo) {
+      parts.push(`from ${lastConnectedTo}`);
+    }
+    const wifiName = raw.UNIFIwifiName as string | undefined;
+    const band = raw.UNIFIwifiBand as string | undefined;
+    const channel = raw.UNIFIwifiChannel as string | undefined;
+    if (wifiName) parts.push(`SSID ${wifiName}${channel ? ` · ch ${channel}` : ""}${band ? ` (${band})` : ""}`);
+    const rssi = e.rssi ?? (raw.UNIFIWiFiRssi != null ? Number(raw.UNIFIWiFiRssi) : null);
+    if (rssi != null && !Number.isNaN(rssi)) {
+      const quality = rssi >= -55 ? "excellent" : rssi >= -67 ? "good" : rssi >= -75 ? "fair" : "poor";
+      parts.push(`signal ${rssi} dBm (${quality})`);
+    }
+    const duration = raw.UNIFIduration as string | undefined;
+    if (duration) parts.push(`connected ${duration}`);
+    return parts.join(" · ");
+  }
+
+  // ---- DHCP lease events ----
+  if (e.messageType === "dhcp" || evType.startsWith("dhcp_")) {
+    const label = labelFor(e.eventType) ?? (e.eventType || "DHCP event");
+    const ip = e.clientIp ?? (raw.ip as string | undefined);
+    const host = e.clientName;
+    return `${label}${ip ? ` · ${ip}` : ""}${host ? ` · ${host}` : ""}`;
+  }
 
   // ---- STA association / wifi events ----
   if (e.messageType?.startsWith("STA_") || /assoc|leave|deauth|auth/i.test(e.eventType ?? "")) {
@@ -231,13 +277,27 @@ export type InternalCategory =
 export function internalCategory(e: FirewallEvent): InternalCategory {
   const t = (e.eventType ?? "").toLowerCase();
   const m = (e.messageType ?? "").toLowerCase();
-  if (e.action === "failure" || /fail/i.test(t)) return "auth-failure";
-  if (t === "success" || t === "sta_auth_success") return "auth-success";
+  if (e.action === "failure" || /fail|mismatch/.test(t)) return "auth-failure";
+  if (
+    t === "success" ||
+    t === "sta_auth_success" ||
+    t === "sta_authenticated" ||
+    t === "authenticated" ||
+    t === "auth_success"
+  ) {
+    return "auth-success";
+  }
   if (t.includes("roam")) return "roam";
-  if (t.includes("assoc") || m.includes("assoc")) return "connect";
-  if (t.includes("leave") || t.includes("disconnect") || t.includes("deauth") || m.includes("leave")) {
+  if (
+    t.includes("leave") ||
+    t.includes("disconnect") ||
+    t.includes("disassoc") ||
+    t.includes("deauth") ||
+    m.includes("leave")
+  ) {
     return "disconnect";
   }
+  if (t.includes("assoc") || t.includes("connect") || m.includes("assoc")) return "connect";
   return "other";
 }
 

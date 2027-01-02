@@ -6,7 +6,7 @@ import { ChevronRight, Download, Search } from "lucide-react";
 import { PageHeader, SeverityDot } from "@/components/app-shell";
 import { DemoBadge } from "@/components/demo-badge";
 import { Input } from "@/components/ui/input";
-import { useFirewall, useInternalByBucket } from "@/lib/live";
+import { useInternalByBucket, useInternalEvents } from "@/lib/live";
 import { TIME_RANGES, useUI, type TimeRangeKey } from "@/lib/ui-store";
 import {
   describeFirewallEvent,
@@ -143,8 +143,7 @@ function InternalPage() {
     if (typeof window !== "undefined") localStorage.removeItem(CUSTOM_RANGE_KEY);
   }
 
-  const { data: events, isLive } = useFirewall({
-    kind: "internal",
+  const { data: events, isLive } = useInternalEvents({
     limit,
     since: sinceMs,
     until: untilMs,

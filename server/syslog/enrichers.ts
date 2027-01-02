@@ -18,11 +18,30 @@ const DEAUTH_REASONS: Record<string, string> = {
 };
 
 // Default chatty patterns we drop or downgrade when the noise filter is on.
+// Verified against live UDR7 + U7 Pro XG + AC SHD logs: these accounted for
+// ~44 % of all syslog rows with no diagnostic value. Actionable events
+// (associations, auth failures, CEF, firewall) are deliberately NOT matched.
 export const DEFAULT_NOISE_PATTERNS = [
   "udapi-cfg._udapi_lu_set_inform_interval",
   "smp-affinity-monitor",
   "Check and correct WiFi IRQ affinity",
   "stahtd_dump_event\\(\\): \\{\"op\":\"stat\"", // periodic stats dumps
+  // systemd runs hostapd-global-check every ~15 s on the UDR7 (8 lines/min)
+  "hostapd-global-check\\.service",
+  // earlyoom memory stats every minute (4 lines/min)
+  "^(?:mem avail:|psi (?:mem|io|cpu)\\s)",
+  // Wi-Fi radio resource management scans (UDR7 APs + AC SHD scan loop)
+  "^\\[info \\] scan radio=|^wevent\\.rrm_scan\\(\\)|neighbor_tick_handler\\(\\)",
+  "^\\[info \\] Dispatching to handler for method=",
+  "Trigger rrm scan\\(",
+  // Wi-Fi driver debug chatter (mostly AC SHD)
+  "FWLOG: \\[\\d+\\] (?:WHAL_ERROR_RESET_CHANNEL|WAL_DBGID_RST_STATS)",
+  // mcad per-station stats
+  "log_sta_anomalies\\(\\)",
+  // syslog-ng reload / socket churn
+  "^(?:Configuration reload (?:request received|finished)|Accepting connections; addr='AF_UNIX)",
+  // hostapd crypto-handshake detail (association/auth lines stay)
+  "wpa_driver_nl80211_set_key:|received EAPOL-Key frame|WPA: sending \\d/4 msg of 4-Way Handshake|pairwise key handshake completed|EAPOL-4WAY-HS-COMPLETED",
 ];
 
 export type NoiseFilter = {
@@ -268,5 +287,11 @@ export function pruneEnrichmentsOlderThan(db: Database.Database, days: number) {
   const a = db.prepare("DELETE FROM client_ip_history WHERE time < ?").run(cutoff);
   const b = db.prepare("DELETE FROM dhcp_leases WHERE time < ?").run(cutoff);
   const c = db.prepare("DELETE FROM wifi_auth_events WHERE time < ?").run(cutoff);
-  return a.changes + b.changes + c.changes;
+  let d = { changes: 0 };
+  try {
+    d = db.prepare("DELETE FROM internal_events WHERE time < ?").run(cutoff);
+  } catch {
+    // internal_events table added later; ignore on an unmigrated DB.
+  }
+  return a.changes + b.changes + c.changes + d.changes;
 }

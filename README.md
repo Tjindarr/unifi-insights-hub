@@ -46,8 +46,10 @@ volume — and nothing else.
   per-row country flag + threat level, red banner on `deny` / `drop` /
   `reject` / `block`, pause/resume so your search view doesn't get yanked
   out from under you.
-- **Internal view** — Wi-Fi roam, auth, DHCP, admin actions translated into
-  plain English instead of `{ADMIN} {PLATFORM} sta_assoc_tracker`.
+- **Internal view** — Wi-Fi client lifecycle (connect / disconnect / roam / auth
+  ok / auth fail), CEF client + admin audit events ("Network Accessed"), DHCP
+  leases and STA-TRACKER events merged into one timeline, with a category
+  chart driven by the global time range.
 - **Events view** — high-level event timeline with severity colouring.
 - **Logs view** — full-text search over raw syslog via SQLite FTS5, with a
   dedicated *messages-per-minute* chart driven by the global time range.
@@ -60,6 +62,11 @@ volume — and nothing else.
   IP/CIDR feeds (FireHOL, Spamhaus) matched in SQLite.
 - **Retention** — by age, by firewall-age, and by hard DB size cap, with
   scheduled `VACUUM`.
+- **Noise filter** — on by default; ships patterns for known UniFi chatter
+  (systemd `hostapd-global-check`, `earlyoom` memory stats, RRM scans, Wi-Fi
+  driver `FWLOG` stats, mcad station stats, syslog-ng reloads, hostapd
+  crypto-handshake detail) so they never reach the DB. Add your own regexes
+  in Settings.
 - **JSONL export** — optional one-JSON-object-per-line log of enriched
   firewall events for CrowdSec / Wazuh / Graylog, with action, direction and
   minimum-threat-score filters plus size/age rotation.
@@ -331,7 +338,9 @@ Filters live in Settings and are saved in `/data/config.json`:
 The exporter keeps its cursor in `/data/logs/.firesight-export-cursor.json`,
 so restarts resume without gaps or duplicates; while the export is disabled
 the cursor still advances, so re-enabling only exports new events. Status is
-visible in Settings and at `GET /api/export/status`.
+visible in Settings and at `GET /api/export/status`. Wi-Fi `STA-TRACKER`
+association rows (which share the `firewall_events` table for legacy reasons)
+are never exported — only real firewall decisions are.
 
 CrowdSec example (file acquisition):
 
@@ -346,6 +355,16 @@ The threat fields only reflect data FireSight already has: enable the offline
 feeds (and optionally view the Firewall page or configure AbuseIPDB) to
 populate them. Events for IPs with no cached data still export, with
 `threat.level = "unknown"`.
+
+> **Internal events API**: `GET /api/internal/events?since&until&limit&category&q`
+> returns the merged Wi-Fi/CEF/hostapd/STA-tracker/DHCP timeline (rows carry
+> `source`, `event_type`, `outcome`, `category` = `connect` | `disconnect` |
+> `auth-success` | `auth-failure` | `roam` | `other`, client fields and
+> `raw_json`). `GET /api/internal/buckets` returns the category histogram used
+> by the chart. Non-firewall CEF client/audit events and hostapd client
+> lifecycle lines are parsed into `internal_events`; STA-tracker blobs and
+> DHCP leases stay in `wifi_auth_events` / `dhcp_leases` and are merged at read
+> time.
 
 ## Environment variables
 

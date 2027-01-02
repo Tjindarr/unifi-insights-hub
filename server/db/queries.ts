@@ -52,16 +52,7 @@ export function toFtsQuery(input: string): string | null {
 // few seconds collapses N concurrent requests into a single SQL pass.
 
 type BucketRow = { t: number; success: number; failure: number };
-type InternalBucketRow = {
-  t: number;
-  connect: number;
-  disconnect: number;
-  authSuccess: number;
-  authFailure: number;
-  roam: number;
-  other: number;
-};
-const bucketCache = new Map<string, { at: number; rows: Array<BucketRow | InternalBucketRow> }>();
+const bucketCache = new Map<string, { at: number; rows: BucketRow[] }>();
 const BUCKET_CACHE_TTL_MS = 5_000;
 let bucketCacheVersion = 0;
 
@@ -416,78 +407,6 @@ export function firewallBuckets(
     GROUP BY t
     ORDER BY t ASC
   `).all(params) as BucketRow[];
-
-  bucketCache.set(cacheKey, { at: now, rows });
-  return rows;
-}
-
-// Aggregate internal events by the same categories used in the UI. This keeps
-// the chart independent from the visible table limit and avoids fetching tens
-// of thousands of rows just to count them in the browser.
-export function internalEventBuckets(
-  db: Database.Database,
-  opts: { since?: number; until?: number; rangeMs?: number; bucketMs: number },
-): InternalBucketRow[] {
-  const cacheKey = `internal-categories:${opts.bucketMs}:${opts.rangeMs ?? ""}:${opts.since ?? ""}:${opts.until ?? ""}:${bucketCacheVersion}`;
-  const cached = bucketCache.get(cacheKey) as { at: number; rows: InternalBucketRow[] } | undefined;
-  const now = Date.now();
-  if (cached && now - cached.at < BUCKET_CACHE_TTL_MS) return cached.rows;
-
-  const params: Record<string, unknown> = { bucket: opts.bucketMs };
-  const newest = (db.prepare(`
-    SELECT MAX(time) AS newest FROM firewall_events
-    WHERE ${INTERNAL_WHERE}
-  `).get(params) as { newest: number | null }).newest;
-  if (newest == null) {
-    bucketCache.set(cacheKey, { at: now, rows: [] });
-    return [];
-  }
-
-  // Bounded window: when both `since` and `until` are provided, honour them
-  // exactly (custom time-range picker on the Internal events page).
-  let timeFilter: string;
-  if (opts.since != null && opts.until != null && opts.until > opts.since) {
-    params.since = Math.floor(opts.since / opts.bucketMs) * opts.bucketMs;
-    params.until = opts.until;
-    timeFilter = "AND time >= @since AND time <= @until";
-  } else {
-    const rangeMs = opts.rangeMs ?? 60 * 60_000;
-    const end = Math.max(now, newest);
-    params.since = Math.floor((end - rangeMs) / opts.bucketMs) * opts.bucketMs;
-    timeFilter = "AND time >= @since";
-  }
-
-  const rows = db.prepare(`
-    WITH categorised AS (
-      SELECT
-        time,
-        CASE
-          WHEN action = 'failure' OR lower(coalesce(event_type,'')) GLOB '*fail*' THEN 'authFailure'
-          WHEN lower(coalesce(event_type,'')) IN ('success', 'sta_auth_success') THEN 'authSuccess'
-          WHEN lower(coalesce(event_type,'')) GLOB '*roam*' THEN 'roam'
-          WHEN lower(coalesce(event_type,'')) GLOB '*assoc*' OR lower(coalesce(message_type,'')) GLOB '*assoc*' THEN 'connect'
-          WHEN lower(coalesce(event_type,'')) GLOB '*leave*'
-            OR lower(coalesce(event_type,'')) GLOB '*disconnect*'
-            OR lower(coalesce(event_type,'')) GLOB '*deauth*'
-            OR lower(coalesce(message_type,'')) GLOB '*leave*' THEN 'disconnect'
-          ELSE 'other'
-        END AS category
-      FROM firewall_events
-      WHERE ${INTERNAL_WHERE}
-        ${timeFilter}
-    )
-    SELECT
-      (time / CAST(@bucket AS INTEGER)) * CAST(@bucket AS INTEGER) AS t,
-      SUM(CASE WHEN category = 'connect' THEN 1 ELSE 0 END) AS connect,
-      SUM(CASE WHEN category = 'disconnect' THEN 1 ELSE 0 END) AS disconnect,
-      SUM(CASE WHEN category = 'authSuccess' THEN 1 ELSE 0 END) AS authSuccess,
-      SUM(CASE WHEN category = 'authFailure' THEN 1 ELSE 0 END) AS authFailure,
-      SUM(CASE WHEN category = 'roam' THEN 1 ELSE 0 END) AS roam,
-      SUM(CASE WHEN category = 'other' THEN 1 ELSE 0 END) AS other
-    FROM categorised
-    GROUP BY t
-    ORDER BY t ASC
-  `).all(params) as InternalBucketRow[];
 
   bucketCache.set(cacheKey, { at: now, rows });
   return rows;

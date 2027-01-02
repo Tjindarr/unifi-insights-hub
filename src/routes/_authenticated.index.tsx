@@ -11,7 +11,8 @@ import {
 import { PageHeader, StatTile } from "@/components/app-shell";
 import { DemoBadge } from "@/components/demo-badge";
 import {
-  bucketSpecForRange, useFirewall, useFirewallByMinute, useInternalByBucket, useOverview,
+  bucketSpecForRange, useFirewall, useFirewallByMinute, useInternalByBucket, useInternalEvents,
+  useOverview,
 } from "@/lib/live";
 import { useUI } from "@/lib/ui-store";
 import {
@@ -81,7 +82,7 @@ function OverviewPage() {
 
   // Rows for breakdowns/top-talkers; charts use the dedicated bucket endpoints.
   const { data: fwRows } = useFirewall({ kind: "firewall", limit: 10000, since: sinceMs, paused });
-  const { data: intRows } = useFirewall({ kind: "internal", limit: 10000, since: sinceMs, paused });
+  const { data: intRows } = useInternalEvents({ limit: 10000, since: sinceMs, paused });
 
   const { data: fwByBucket, label: fwLabel } = useFirewallByMinute(range, { paused });
   const { data: intByBucket, label: intLabel } = useInternalByBucket(

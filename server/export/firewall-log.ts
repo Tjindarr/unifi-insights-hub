@@ -299,6 +299,18 @@ export type ThreatLookup = {
   clientName?: (mac: string) => string | null;
 };
 
+/**
+ * STA-TRACKER association blobs are stored in firewall_events (legacy: the
+ * Internal view used to read kind=internal from that table) but they are
+ * Wi-Fi events, not firewall decisions. Never export them.
+ */
+export function isExportableFirewallRow(row: FirewallEventRow): boolean {
+  const mt = (row.message_type ?? "").toUpperCase();
+  if (mt.startsWith("STA_")) return false;
+  if ((row.rule ?? "").trim().toUpperCase() === "STA-TRACKER") return false;
+  return true;
+}
+
 export function buildExportedEvent(
   row: FirewallEventRow,
   lookup: ThreatLookup,
@@ -594,6 +606,10 @@ export class FirewallLogExporter {
 
       const lines: string[] = [];
       for (const row of rows) {
+        if (!isExportableFirewallRow(row)) {
+          this.stats.filtered++;
+          continue;
+        }
         const ev = buildExportedEvent(row, this.lookup);
         if (!matchesExportFilter(ev, cfg)) {
           this.stats.filtered++;

@@ -7,12 +7,12 @@ import {
   firewallBuckets,
   getAllClientNames,
   getSnapshot,
-  internalEventBuckets,
   recentFirewall,
   recentSyslog,
   syslogBuckets,
   syslogCountSince,
 } from "../db/queries.ts";
+import { internalEventBuckets, internalEvents } from "../db/internal-events.ts";
 import { clientDetails } from "../syslog/enrichers.ts";
 import type { makeAuth } from "../auth.ts";
 import type { ConfigStore } from "../config.ts";
@@ -617,9 +617,26 @@ export async function registerApi(
     return firewallBuckets(db, { since, until, rangeMs, bucketMs, kind });
   });
 
+  // ---- Internal events (Wi-Fi/CEF/hostapd/STA-tracker/DHCP) --------------
+  // Merged view used by the Internal page and the Overview. Supersedes the
+  // old firewall_events?kind=internal path, which only ever contained
+  // STA-TRACKER rows.
+  app.get<{
+    Querystring: { since?: string; until?: string; limit?: string; category?: string; q?: string };
+  }>("/api/internal/events", async (req) => {
+    const { since, until, limit, category, q } = req.query;
+    return internalEvents(db, {
+      since: since ? Number(since) : undefined,
+      until: until ? Number(until) : undefined,
+      limit: limit ? Number(limit) : 500,
+      category: category || undefined,
+      q: q || undefined,
+    });
+  });
+
   // Aggregated category buckets for the Internal events chart. This endpoint is
-  // intentionally separate from /api/firewall rows so the chart is controlled
-  // only by the global time range, never by the table's Last-N selector.
+  // intentionally separate from /api/internal/events rows so the chart is
+  // controlled only by the global time range, never by the table's Last-N selector.
   app.get<{
     Querystring: { rangeMs?: string; bucketMs?: string; since?: string; until?: string };
   }>("/api/internal/buckets", async (req) => {
