@@ -48,6 +48,26 @@ export type SyslogSettings = {
   useArrivalTime: boolean;
 };
 
+export type LogExportSettings = {
+  /** Master switch. When false the exporter advances its cursor without writing. */
+  enabled: boolean;
+  /** Directory for the JSONL file(s). Relative to the /data volume by default. */
+  dir: string;
+  /** Base file name; rotated generations are <fileName>.1, <fileName>.2, ... */
+  fileName: string;
+  /** Actions to include (allow, deny, reject, ...). Empty = all actions. */
+  actions: string[];
+  /** Directions to include (inbound, outbound, internal, unknown). Empty = all. */
+  directions: string[];
+  /** Drop events whose threat score is null or below this value (0 = keep all). */
+  minThreatScore: number;
+  /** Rotate the file once this size would be exceeded. */
+  maxFileMb: number;
+  /** Total files kept: current + rotated generations. */
+  maxFiles: number;
+  /** Delete rotated files older than N days (0 = keep forever). */
+  retentionDays: number;
+};
 
 export type AppConfig = {
   unifi: UnifiSettings;
@@ -55,6 +75,7 @@ export type AppConfig = {
   noiseFilter: NoiseFilterSettings;
   threatIntel: ThreatIntelSettings;
   syslog: SyslogSettings;
+  logExport: LogExportSettings;
   sessionSecret: string;
 };
 
@@ -104,6 +125,17 @@ function defaults(): AppConfig {
       tzOffsetMinutes: num("SYSLOG_TZ_OFFSET_MIN", 0),
       useArrivalTime: (env("SYSLOG_USE_ARRIVAL_TIME", "false") ?? "false") === "true",
     },
+    logExport: {
+      enabled: (env("LOG_EXPORT_ENABLED", "false") ?? "false") === "true",
+      dir: env("LOG_EXPORT_DIR", "/data/logs") ?? "/data/logs",
+      fileName: env("LOG_EXPORT_FILE", "firewall-events.jsonl") ?? "firewall-events.jsonl",
+      actions: [],
+      directions: [],
+      minThreatScore: num("LOG_EXPORT_MIN_THREAT", 0),
+      maxFileMb: num("LOG_EXPORT_MAX_FILE_MB", 10),
+      maxFiles: num("LOG_EXPORT_MAX_FILES", 5),
+      retentionDays: num("LOG_EXPORT_RETENTION_DAYS", 30),
+    },
 
     sessionSecret: env("SESSION_SECRET", "") ?? "",
   };
@@ -121,6 +153,12 @@ function merge(base: AppConfig, patch: Partial<AppConfig>): AppConfig {
       feeds: { ...base.threatIntel.feeds, ...(pt?.feeds ?? {}) },
     },
     syslog: { ...base.syslog, ...(patch.syslog ?? {}) },
+    logExport: {
+      ...base.logExport,
+      ...(patch.logExport ?? {}),
+      actions: (patch.logExport?.actions ?? base.logExport.actions).map((s) => String(s).toLowerCase()),
+      directions: (patch.logExport?.directions ?? base.logExport.directions).map((s) => String(s).toLowerCase()),
+    },
     sessionSecret: patch.sessionSecret || base.sessionSecret,
   };
 }
@@ -171,6 +209,7 @@ export class ConfigStore {
         checkOnMiss: this.cfg.threatIntel.checkOnMiss,
       },
       syslog: { ...this.cfg.syslog },
+      logExport: { ...this.cfg.logExport },
     };
   }
 

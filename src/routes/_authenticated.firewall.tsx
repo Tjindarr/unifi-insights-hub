@@ -15,7 +15,7 @@ import {
   isFirewallRuleEvent,
   shortEventLabel,
 } from "@/lib/firewall-format";
-import { ccToFlag, externalIp, threatTier, useIpInfo, type IpInfo } from "@/lib/ip-utils";
+import { ccToFlag, externalIp, ipThreatTier, useIpInfo, type IpInfo } from "@/lib/ip-utils";
 import { formatTime, relativeTime } from "@/lib/format";
 import { exportNdjson } from "@/lib/export";
 import { cn } from "@/lib/utils";
@@ -28,7 +28,7 @@ export const Route = createFileRoute("/_authenticated/firewall")({
 type ActionFilter = "all" | "allow" | "block" | "drop" | "failure" | "success";
 type ThreatFilter = "all" | "high" | "medium" | "low" | "clean" | "unknown";
 
-const TIER_STYLE: Record<ReturnType<typeof threatTier>, string> = {
+const TIER_STYLE: Record<ReturnType<typeof ipThreatTier>, string> = {
   high: "bg-severity-error/20 text-severity-error border-severity-error/30",
   medium: "bg-amber-500/15 text-amber-400 border-amber-500/30",
   low: "bg-yellow-500/10 text-yellow-400 border-yellow-500/20",
@@ -37,22 +37,29 @@ const TIER_STYLE: Record<ReturnType<typeof threatTier>, string> = {
 };
 
 function ThreatChip({ info }: { info?: IpInfo }) {
-  const tier = threatTier(info?.abuseScore);
+  const tier = ipThreatTier(info);
   if (tier === "unknown") {
     return <span className="text-[10px] text-muted-foreground">no threat data</span>;
   }
-  const label = tier === "clean" ? "clean" : `${tier} · ${info?.abuseScore}%`;
+  const feeds = info?.threatFeeds ?? [];
+  const label = feeds.length
+    ? `blocklist · ${feeds.join(", ")}`
+    : tier === "clean"
+      ? "clean"
+      : `${tier} · ${info?.abuseScore}%`;
+  const title = [
+    info?.abuseScore != null
+      ? `AbuseIPDB: ${info.abuseScore}% confidence${info.abuseReports != null ? ` · ${info.abuseReports} reports` : ""}`
+      : null,
+    feeds.length ? `Local blocklist: ${feeds.join(", ")}` : null,
+  ].filter(Boolean).join(" · ") || "Threat intelligence";
   return (
     <span
       className={cn(
         "inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] uppercase tracking-wider font-medium",
         TIER_STYLE[tier],
       )}
-      title={
-        info?.abuseReports != null
-          ? `AbuseIPDB: ${info.abuseScore}% confidence · ${info.abuseReports} reports`
-          : "AbuseIPDB threat score"
-      }
+      title={title}
     >
       <ShieldAlert className="h-3 w-3" />
       {label}
@@ -250,7 +257,7 @@ function FirewallPage() {
   const rows = useMemo(() => {
     if (threat === "all") return prelim.map((p) => p.event);
     return prelim
-      .filter(({ ext }) => threatTier(ext ? ipInfo?.[ext]?.abuseScore : undefined) === threat)
+      .filter(({ ext }) => ipThreatTier(ext ? ipInfo?.[ext] : undefined) === threat)
       .map((p) => p.event);
   }, [prelim, ipInfo, threat]);
 

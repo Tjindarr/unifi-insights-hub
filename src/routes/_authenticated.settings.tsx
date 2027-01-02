@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
-import { CheckCircle2, Database, DownloadCloud, HardDrive, PlayCircle, RefreshCw, Router, Save, ShieldAlert, XCircle } from "lucide-react";
+import { CheckCircle2, Database, DownloadCloud, FileJson, HardDrive, PlayCircle, RefreshCw, Router, Save, ShieldAlert, XCircle } from "lucide-react";
 
 import { PageHeader } from "@/components/app-shell";
 import { apiFetch } from "@/lib/auth";
@@ -35,7 +35,36 @@ type Settings = {
     checkOnMiss?: boolean;
   };
   syslog?: { tzOffsetMinutes: number; useArrivalTime: boolean };
+  logExport?: LogExportSettings;
   unifiStatus?: UnifiStatus;
+};
+
+type LogExportSettings = {
+  enabled: boolean;
+  dir: string;
+  fileName: string;
+  actions: string[];
+  directions: string[];
+  minThreatScore: number;
+  maxFileMb: number;
+  maxFiles: number;
+  retentionDays: number;
+};
+
+type ExportFileInfo = { name: string; size: number; mtime: number; rotated: boolean };
+
+type ExportStatus = {
+  enabled: boolean;
+  dir: string;
+  file: string;
+  cursor: number | null;
+  written: number;
+  filtered: number;
+  rotated: number;
+  lastWriteAt: number | null;
+  lastTickAt: number | null;
+  lastError: string | null;
+  files: ExportFileInfo[];
 };
 
 type FeedStatus = {
@@ -87,6 +116,14 @@ function SettingsPage() {
   });
   const [savingSyslog, setSavingSyslog] = useState(false);
   const [syslogMsg, setSyslogMsg] = useState<string | null>(null);
+  const [logForm, setLogForm] = useState<LogExportSettings>({
+    enabled: false, dir: "/data/logs", fileName: "firewall-events.jsonl",
+    actions: [], directions: [], minThreatScore: 0,
+    maxFileMb: 10, maxFiles: 5, retentionDays: 30,
+  });
+  const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
+  const [savingLog, setSavingLog] = useState(false);
+  const [logMsg, setLogMsg] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState<string | null>(null);
   const [savingUnifi, setSavingUnifi] = useState(false);
   const [savingRet, setSavingRet] = useState(false);
@@ -102,6 +139,13 @@ function SettingsPage() {
     try {
       const f = await apiFetch("/api/threat-feeds").then((x) => (x.ok ? x.json() : null));
       if (f?.feeds) setFeeds(f.feeds as FeedStatus[]);
+    } catch { /* preview mode */ }
+  }
+
+  async function loadExportStatus() {
+    try {
+      const s = await apiFetch("/api/export/status").then((x) => (x.ok ? x.json() : null));
+      if (s) setExportStatus(s as ExportStatus);
     } catch { /* preview mode */ }
   }
 
@@ -137,12 +181,31 @@ function SettingsPage() {
             useArrivalTime: !!s.syslog.useArrivalTime,
           });
         }
+        if (s.logExport) {
+          setLogForm({
+            enabled: !!s.logExport.enabled,
+            dir: s.logExport.dir || "/data/logs",
+            fileName: s.logExport.fileName || "firewall-events.jsonl",
+            actions: [...(s.logExport.actions ?? [])],
+            directions: [...(s.logExport.directions ?? [])],
+            minThreatScore: Number(s.logExport.minThreatScore) || 0,
+            maxFileMb: Number(s.logExport.maxFileMb) || 10,
+            maxFiles: Number(s.logExport.maxFiles) || 5,
+            retentionDays: Number(s.logExport.retentionDays) || 0,
+          });
+        }
       }
       if (r) setRetention(r);
     } catch { /* preview mode */ }
     await loadFeeds();
+    await loadExportStatus();
   }
   useEffect(() => { load(); }, []);
+  useEffect(() => {
+    // Light polling so "events written" and rotation counts stay live.
+    const t = setInterval(() => { void loadExportStatus(); }, 5000);
+    return () => clearInterval(t);
+  }, []);
 
   async function saveUnifi() {
     setSavingUnifi(true); setUnifiMsg(null);
@@ -256,6 +319,33 @@ function SettingsPage() {
     } catch (err) {
       setSyslogMsg("Save failed: " + (err instanceof Error ? err.message : String(err)));
     } finally { setSavingSyslog(false); }
+  }
+
+  async function saveLogExport() {
+    setSavingLog(true); setLogMsg(null);
+    try {
+      const r = await apiFetch("/api/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ logExport: logForm }),
+      });
+      if (!r.ok) throw new Error(await r.text());
+      const j = (await r.json()) as Settings;
+      setSettings(j);
+      if (j.logExport) setLogForm({ ...j.logExport, actions: [...j.logExport.actions], directions: [...j.logExport.directions] });
+      await loadExportStatus();
+      setLogMsg(logForm.enabled ? "Saved. JSONL export is active." : "Saved. JSONL export is off.");
+    } catch (err) {
+      setLogMsg("Save failed: " + (err instanceof Error ? err.message : String(err)));
+    } finally { setSavingLog(false); }
+  }
+
+  function toggleLogList(key: "actions" | "directions", value: string, on: boolean) {
+    setLogForm((f) => {
+      const cur = new Set(f[key]);
+      if (on) cur.add(value); else cur.delete(value);
+      return { ...f, [key]: Array.from(cur) };
+    });
   }
 
   async function saveThreat(opts: { clear?: boolean } = {}) {
@@ -730,6 +820,164 @@ function SettingsPage() {
           </p>
         </section>
 
+
+        {/* ---- JSONL firewall-event export ---- */}
+        <section className="rounded-lg border border-border bg-card p-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-medium flex items-center gap-2">
+              <FileJson className="h-4 w-4" /> Firewall event log export (JSONL)
+            </h2>
+            <span
+              className={`text-[11px] font-mono px-2 py-1 rounded ${
+                exportStatus?.enabled
+                  ? "bg-emerald-500/10 text-emerald-400"
+                  : "bg-secondary/60 text-muted-foreground"
+              }`}
+            >
+              {exportStatus?.enabled ? "exporting" : "off"}
+            </span>
+          </div>
+          <p className="text-xs text-muted-foreground mt-1">
+            Writes enriched firewall events as one JSON object per line to{" "}
+            <code className="font-mono">
+              {exportStatus?.file ?? `${logForm.dir}/${logForm.fileName}`}
+            </code>{" "}
+            so external tools (CrowdSec, Wazuh, Graylog) can tail it. Passive and local: no
+            blocking, and no AbuseIPDB lookups — threat fields come from the local threat-feed
+            cache and already-cached scores, with feed matches reported separately from the
+            AbuseIPDB confidence.
+          </p>
+
+          <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <Field label="Export directory (under /data)">
+              <input className="input" value={logForm.dir}
+                onChange={(e) => setLogForm((f) => ({ ...f, dir: e.target.value }))} />
+            </Field>
+            <Field label="File name">
+              <input className="input" value={logForm.fileName}
+                onChange={(e) => setLogForm((f) => ({ ...f, fileName: e.target.value }))} />
+            </Field>
+            <Field label="Min threat score (0 = all)">
+              <input className="input" type="number" min={0} max={100}
+                value={logForm.minThreatScore}
+                onChange={(e) => setLogForm((f) => ({ ...f, minThreatScore: Number(e.target.value) }))} />
+            </Field>
+            <Field label="Rotate at size (MB)">
+              <input className="input" type="number" min={1} max={1024}
+                value={logForm.maxFileMb}
+                onChange={(e) => setLogForm((f) => ({ ...f, maxFileMb: Number(e.target.value) }))} />
+            </Field>
+            <Field label="Files kept (incl. current)">
+              <input className="input" type="number" min={1} max={100}
+                value={logForm.maxFiles}
+                onChange={(e) => setLogForm((f) => ({ ...f, maxFiles: Number(e.target.value) }))} />
+            </Field>
+            <Field label="Delete rotated after (days, 0 = never)">
+              <input className="input" type="number" min={0} max={3650}
+                value={logForm.retentionDays}
+                onChange={(e) => setLogForm((f) => ({ ...f, retentionDays: Number(e.target.value) }))} />
+            </Field>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-4">
+            <label className="flex items-center gap-2 text-xs">
+              <input type="checkbox" checked={logForm.enabled}
+                onChange={(e) => setLogForm((f) => ({ ...f, enabled: e.target.checked }))} />
+              Enable JSONL export
+            </label>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1">
+                Actions (none selected = all)
+              </div>
+              <div className="flex flex-wrap gap-3 text-xs">
+                {["allow", "deny", "reject", "success", "failure"].map((a) => (
+                  <label key={a} className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={logForm.actions.includes(a)}
+                      onChange={(e) => toggleLogList("actions", a, e.target.checked)}
+                    />
+                    <span className="font-mono">{a}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1">
+                Directions (none selected = all)
+              </div>
+              <div className="flex flex-wrap gap-3 text-xs">
+                {["inbound", "outbound", "internal", "unknown"].map((d) => (
+                  <label key={d} className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={logForm.directions.includes(d)}
+                      onChange={(e) => toggleLogList("directions", d, e.target.checked)}
+                    />
+                    <span className="font-mono">{d}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 flex items-center gap-2">
+            <button onClick={saveLogExport} disabled={savingLog}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border text-xs bg-primary/10 hover:bg-primary/20 disabled:opacity-50">
+              <Save className="h-3.5 w-3.5" /> Save export settings
+            </button>
+            {logMsg && <span className="text-[11px] text-muted-foreground">{logMsg}</span>}
+          </div>
+
+          {exportStatus && (
+            <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
+              <Stat
+                label="Events written"
+                value={exportStatus.written.toLocaleString()}
+                sub={`${exportStatus.filtered.toLocaleString()} filtered out`}
+              />
+              <Stat
+                label="Rotations"
+                value={exportStatus.rotated.toLocaleString()}
+                sub={`${exportStatus.files.length} file(s) on disk`}
+              />
+              <Stat
+                label="Last write"
+                value={exportStatus.lastWriteAt ? formatDateTime(exportStatus.lastWriteAt) : "never"}
+                sub={exportStatus.lastError ? exportStatus.lastError : `cursor #${exportStatus.cursor ?? "—"}`}
+              />
+            </div>
+          )}
+
+          {exportStatus && exportStatus.files.length > 0 && (
+            <div className="mt-3 rounded-md border border-border divide-y divide-border overflow-hidden text-[11px] font-mono">
+              {exportStatus.files.map((f) => (
+                <div key={f.name} className="px-3 py-1.5 flex items-center justify-between gap-2 bg-background/30">
+                  <span className="truncate">{f.name}</span>
+                  <span className="text-muted-foreground whitespace-nowrap">
+                    {formatBytes(f.size)} · {formatDateTime(f.mtime)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <p className="mt-3 text-[11px] text-muted-foreground">
+            Each line carries timestamp, src/dst IP + port, action, direction, rule, zones,
+            interfaces and a <code className="font-mono">threat</code> block with{" "}
+            <code className="font-mono">level</code>, <code className="font-mono">score</code>,{" "}
+            <code className="font-mono">abuseipdb_confidence</code> and{" "}
+            <code className="font-mono">feed_sources</code>. A local blocklist hit sets{" "}
+            <code className="font-mono">score</code> to 100 but leaves{" "}
+            <code className="font-mono">abuseipdb_confidence</code> null/real — consumers can tell
+            the two apart. Zones are exact for UniFi Network 10.x CEF events and derived from the
+            rule chain (e.g. <code className="font-mono">WAN_LOCAL</code> →{" "}
+            <code className="font-mono">wan → router</code>) for classic iptables-style logs.
+          </p>
+        </section>
 
         {/* ---- Firewall logging tips ---- */}
         <section className="rounded-lg border border-border bg-card p-5">
