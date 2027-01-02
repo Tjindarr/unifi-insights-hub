@@ -5,6 +5,7 @@ import { ChevronRight, Pause, Play, Search, ShieldAlert } from "lucide-react";
 
 import { PageHeader, SeverityDot } from "@/components/app-shell";
 import { DemoBadge } from "@/components/demo-badge";
+import { ClientDrawer } from "@/components/client-drawer";
 import { Input } from "@/components/ui/input";
 import { useFirewall, useFirewallByMinute } from "@/lib/live";
 import { TIME_RANGES, useUI, type TimeRangeKey } from "@/lib/ui-store";
@@ -13,6 +14,7 @@ import {
   describeFirewallEvent,
   isBlockedAction,
   isFirewallRuleEvent,
+  isIpsAlert,
   shortEventLabel,
 } from "@/lib/firewall-format";
 import { ccToFlag, externalIp, ipThreatTier, useIpInfo, type IpInfo } from "@/lib/ip-utils";
@@ -204,6 +206,7 @@ function FirewallPage() {
   const [action, setAction] = useState<ActionFilter>("all");
   const [threat, setThreat] = useState<ThreatFilter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [clientDrawer, setClientDrawer] = useState<string | null>(null);
 
   // Pre-filter: this page only deals with iptables / firewall-rule hits.
   // Wi-Fi / STA / device events live on the Internal events page.
@@ -260,6 +263,8 @@ function FirewallPage() {
       .filter(({ ext }) => ipThreatTier(ext ? ipInfo?.[ext] : undefined) === threat)
       .map((p) => p.event);
   }, [prelim, ipInfo, threat]);
+
+  const ipsAlerts = useMemo(() => rows.filter(isIpsAlert), [rows]);
 
   const stats = {
     total: firewallEvents.length,
@@ -479,6 +484,19 @@ function FirewallPage() {
       </div>
 
       <div className="p-6 space-y-4">
+        {ipsAlerts.length > 0 && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-severity-error/40 bg-severity-error/10 px-4 py-3 text-xs">
+            <ShieldAlert className="h-4 w-4 text-severity-error shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="font-medium text-severity-error">
+                {ipsAlerts.length} IPS/IDS alert{ipsAlerts.length === 1 ? "" : "s"} in the selected window
+              </div>
+              <div className="text-muted-foreground mt-0.5 truncate">
+                UniFi Threat Management fired in IPS mode. Latest: {describeFirewallEvent(ipsAlerts[0])}
+              </div>
+            </div>
+          </div>
+        )}
         <div className="rounded-lg border border-border bg-card">
           <div className="px-4 pt-3 flex items-center justify-between">
             <h2 className="text-xs uppercase tracking-wider text-muted-foreground">
@@ -524,7 +542,7 @@ function FirewallPage() {
             {rows.map((e) => {
               const open = expanded === e.id;
               const summary = describeFirewallEvent(e);
-              const chip = shortEventLabel(e);
+              const chip = isIpsAlert(e) ? (e.action ?? "alert") : shortEventLabel(e);
               const ext = externalIp(e);
               const info = ext ? ipInfo?.[ext] : undefined;
               void deauthReasonMap;
@@ -533,9 +551,11 @@ function FirewallPage() {
                   key={e.id}
                   className={cn(
                     "text-sm border-l-2",
-                    isBlockedAction(e.action)
-                      ? "border-severity-error bg-severity-error/[0.03]"
-                      : "border-transparent",
+                    isIpsAlert(e)
+                      ? "border-severity-error bg-severity-error/[0.07]"
+                      : isBlockedAction(e.action)
+                        ? "border-severity-error bg-severity-error/[0.03]"
+                        : "border-transparent",
                   )}
                 >
                   <button
@@ -548,6 +568,11 @@ function FirewallPage() {
                       <span className="text-muted-foreground">{relativeTime(e.time)}</span>
                     </div>
                     <div className="col-span-2">
+                      {isIpsAlert(e) && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 mr-1 rounded bg-severity-error text-white text-[10px] uppercase tracking-wider font-semibold">
+                          <ShieldAlert className="h-3 w-3" /> IPS
+                        </span>
+                      )}
                       <span
                         className={cn(
                           "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider font-medium",
@@ -563,7 +588,18 @@ function FirewallPage() {
                       </div>
                     </div>
                     <div className="col-span-3 min-w-0">
-                      <div className="font-medium truncate">
+                      <div
+                        className={cn(
+                          "font-medium truncate",
+                          e.clientMac && "cursor-pointer hover:underline hover:text-primary",
+                        )}
+                        onClick={(ev) => {
+                          if (!e.clientMac) return;
+                          ev.stopPropagation();
+                          setClientDrawer(e.clientMac);
+                        }}
+                        title={e.clientMac ? "Open client drilldown" : undefined}
+                      >
                         {e.clientName ?? <span className="text-muted-foreground">unknown</span>}
                       </div>
                       <div className="text-[11px] text-muted-foreground font-mono truncate">
@@ -604,6 +640,7 @@ function FirewallPage() {
           </ul>
         </div>
       </div>
+      <ClientDrawer id={clientDrawer} onClose={() => setClientDrawer(null)} />
     </div>
   );
 }

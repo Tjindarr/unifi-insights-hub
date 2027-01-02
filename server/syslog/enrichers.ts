@@ -210,6 +210,7 @@ export type ClientDetails = {
   currentIp: string | null;
   dhcpHostname: string | null;
   ipHistory: { ip: string; firstSeen: number; lastSeen: number; count: number }[];
+  dhcpLeases: { time: number; ip: string; hostname: string | null; op: string | null }[];
   wifiAuth: {
     total: number;
     failures: number;
@@ -224,6 +225,29 @@ export type ClientDetails = {
       vap: string | null;
     }[];
   };
+  /** Unified Wi-Fi/hostapd/CEF event timeline for this client, newest first. */
+  wifiEvents: {
+    time: number;
+    source: string;
+    event_type: string | null;
+    outcome: string | null;
+    vap: string | null;
+    rssi: number | null;
+    reason: string | null;
+  }[];
+  /** Recent firewall rows involving this client (by MAC or any of its IPs). */
+  firewallEvents: {
+    id: number;
+    time: number;
+    rule: string | null;
+    action: string | null;
+    eventType: string | null;
+    srcIp: string | null;
+    dstIp: string | null;
+    dstPort: number | null;
+    proto: string | null;
+    reason: string | null;
+  }[];
 };
 
 export function clientDetails(db: Database.Database, mac: string): ClientDetails {
@@ -267,17 +291,62 @@ export function clientDetails(db: Database.Database, mac: string): ClientDetails
     )
     .get(m) as { total: number; failures: number | null; lastFailureAt: number | null };
 
+  const dhcpLeases = db
+    .prepare(
+      `SELECT time, ip, hostname, op FROM dhcp_leases
+        WHERE mac = ? ORDER BY time DESC LIMIT 20`,
+    )
+    .all(m) as ClientDetails["dhcpLeases"];
+
+  // Unified Wi-Fi timeline: STA-TRACKER blobs + CEF/hostapd events.
+  const wifiEvents = db
+    .prepare(
+      `SELECT time, source, event_type, outcome, vap, rssi, reason FROM (
+         SELECT time, 'sta-tracker' AS source, event_type,
+                CASE WHEN event_type = 'failure' THEN 'failure' ELSE 'success' END AS outcome,
+                vap, rssi, reason
+           FROM wifi_auth_events WHERE mac = @mac
+         UNION ALL
+         SELECT time, source, event_type, outcome, vap, rssi, reason
+           FROM internal_events WHERE client_mac = @mac
+       )
+       ORDER BY time DESC LIMIT 30`,
+    )
+    .all({ mac: m }) as ClientDetails["wifiEvents"];
+
+  const ips = Array.from(new Set([
+    ...ipHistory.map((h) => h.ip),
+    ...(lastDhcp?.ip ? [lastDhcp.ip] : []),
+  ].filter(Boolean)));
+  const ipClause = ips.length
+    ? `OR src_ip IN (${ips.map(() => "?").join(",")}) OR dst_ip IN (${ips.map(() => "?").join(",")})`
+    : "";
+  const firewallEvents = db
+    .prepare(
+      `SELECT id, time, rule, action, event_type AS eventType,
+              src_ip AS srcIp, dst_ip AS dstIp, dst_port AS dstPort, proto, reason
+         FROM firewall_events
+        WHERE (lower(client_mac) = ? ${ipClause})
+          AND (message_type IS NULL OR message_type NOT GLOB 'STA_*')
+          AND (rule IS NULL OR rule <> 'STA-TRACKER')
+        ORDER BY time DESC LIMIT 25`,
+    )
+    .all(m, ...ips, ...ips) as ClientDetails["firewallEvents"];
+
   return {
     mac: m,
     currentIp: lastDhcp?.ip ?? ipHistory[0]?.ip ?? null,
     dhcpHostname: lastDhcp?.hostname ?? null,
     ipHistory,
+    dhcpLeases,
     wifiAuth: {
       total: counts.total ?? 0,
       failures: counts.failures ?? 0,
       lastFailureAt: counts.lastFailureAt ?? null,
       recent: recentAuth,
     },
+    wifiEvents,
+    firewallEvents,
   };
 }
 

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer,
   Tooltip, XAxis, YAxis,
@@ -10,6 +10,7 @@ import {
 
 import { PageHeader, StatTile } from "@/components/app-shell";
 import { DemoBadge } from "@/components/demo-badge";
+import { ClientDrawer } from "@/components/client-drawer";
 import {
   bucketSpecForRange, useFirewall, useFirewallByMinute, useInternalByBucket, useInternalEvents,
   useOverview,
@@ -77,6 +78,7 @@ function OverviewPage() {
   const paused = true;
   const { data: o, isLive } = useOverview({ paused });
   const { range } = useUI();
+  const [clientDrawer, setClientDrawer] = useState<string | null>(null);
   const spec = bucketSpecForRange(range);
   const sinceMs = Math.floor((Date.now() - spec.windowMs) / spec.bucketMs) * spec.bucketMs;
 
@@ -320,12 +322,13 @@ function OverviewPage() {
           />
           <TopList
             title="Top clients by entries"
-            subtitle="Combined firewall + internal"
+            subtitle="Combined firewall + internal · click for drilldown"
             rows={topClients.map((r) => ({
               key: r.mac,
               primary: r.name,
               secondary: `${r.mac}  ·  ${r.fw} fw / ${r.int} int`,
               value: r.total,
+              onClick: r.mac ? () => setClientDrawer(r.mac) : undefined,
             }))}
             emptyHint="No client activity yet"
           />
@@ -350,6 +353,7 @@ function OverviewPage() {
           <ParsingHealth windowMin={60} paused={paused} />
         </div>
       </div>
+      <ClientDrawer id={clientDrawer} onClose={() => setClientDrawer(null)} />
     </div>
   );
 }
@@ -460,7 +464,7 @@ function TopList({
   title: string;
   subtitle?: string;
   link?: { to: "/firewall" | "/internal"; label: string };
-  rows: { key: string; primary: string; secondary?: string; value: number }[];
+  rows: { key: string; primary: string; secondary?: string; value: number; onClick?: () => void }[];
   emptyHint: string;
 }) {
   const max = Math.max(1, ...rows.map((r) => r.value));
@@ -484,7 +488,11 @@ function TopList({
           </li>
         ) : (
           rows.map((r) => (
-            <li key={r.key} className="px-4 py-2.5">
+            <li
+              key={r.key}
+              className={cn("px-4 py-2.5", r.onClick && "cursor-pointer hover:bg-secondary/30")}
+              onClick={r.onClick}
+            >
               <div className="flex items-center justify-between gap-3 text-sm">
                 <div className="min-w-0 flex-1">
                   <div className="font-medium truncate">{r.primary}</div>

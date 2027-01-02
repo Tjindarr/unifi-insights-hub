@@ -136,7 +136,7 @@ export function parseSyslog(line: string, fallbackHost = "unknown", opts: ParseO
   // through the non-firewall path instead of polluting the Firewall view.
   const isFirewallCef =
     appname === "unifi-cef" &&
-    /\bUNIFI(?:srcZone|dstZone|policyType|policyName|firewallPolicy)=|\bUNIFIcategory=Security\b/.test(message);
+    /\bUNIFI(?:srcZone|dstZone|policyType|policyName|firewallPolicy|ipsSignature|ipsSignatureId)=|\bUNIFIcategory=Security\b/.test(message);
   const isFirewall =
     isFirewallCef ||
     /\bSTA-TRACKER\b/.test(message) ||

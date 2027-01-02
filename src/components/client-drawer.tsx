@@ -5,7 +5,9 @@ import { ArrowDown, ArrowUp, Cable, ShieldAlert, Wifi, X } from "lucide-react";
 import {
   Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription,
 } from "@/components/ui/sheet";
-import { clients as mockClientsList, firewallEvents as mockFwEvents } from "@/lib/mock-data";
+import {
+  clients as mockClientsList, firewallEvents as mockFwEvents, type Client,
+} from "@/lib/mock-data";
 import { clientHistory, clientDpi } from "@/lib/mock-extra";
 import { apiFetch } from "@/lib/auth";
 import { useClients, useFirewall } from "@/lib/live";
@@ -18,6 +20,7 @@ type ClientDetails = {
   currentIp: string | null;
   dhcpHostname: string | null;
   ipHistory: { ip: string; firstSeen: number; lastSeen: number; count: number }[];
+  dhcpLeases: { time: number; ip: string; hostname: string | null; op: string | null }[];
   wifiAuth: {
     total: number;
     failures: number;
@@ -32,19 +35,79 @@ type ClientDetails = {
       vap: string | null;
     }[];
   };
+  wifiEvents: {
+    time: number;
+    source: string;
+    event_type: string | null;
+    outcome: string | null;
+    vap: string | null;
+    rssi: number | null;
+    reason: string | null;
+  }[];
+  firewallEvents: {
+    id: number;
+    time: number;
+    rule: string | null;
+    action: string | null;
+    eventType: string | null;
+    srcIp: string | null;
+    dstIp: string | null;
+    dstPort: number | null;
+    proto: string | null;
+    reason: string | null;
+  }[];
 };
+
+const MAC_RE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i;
 
 export function ClientDrawer({ id, onClose }: { id: string | null; onClose: () => void }) {
   const { data: liveClients } = useClients();
   const { data: liveFw } = useFirewall({ limit: 500 });
   const clientList = liveClients?.length ? liveClients : mockClientsList;
   const fwList = liveFw?.length ? liveFw : mockFwEvents;
-  const client = id ? clientList.find((c) => c.id === id || c.mac?.toLowerCase() === id.toLowerCase()) : null;
-  const open = !!client;
+  const liveMatch = id
+    ? clientList.find((c) => c.id === id || c.mac?.toLowerCase() === id.toLowerCase())
+    : null;
+  const mac = liveMatch?.mac?.toLowerCase() ?? (id && MAC_RE.test(id) ? id.toLowerCase() : null);
   const isLive = !!liveClients?.length;
+
+  const [details, setDetails] = useState<ClientDetails | null>(null);
+  useEffect(() => {
+    setDetails(null);
+    if (!mac) return;
+    let cancelled = false;
+    apiFetch(`/api/clients/${encodeURIComponent(mac)}/details`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled && d) setDetails(d as ClientDetails); })
+      .catch(() => { /* offline / preview */ });
+    return () => { cancelled = true; };
+  }, [mac]);
+
+  // Clients that are offline (not in the UniFi live list) still get a minimal
+  // record built from the syslog-derived details so their drilldown works.
+  const placeholder: Client | null = mac
+    ? {
+        id: mac,
+        mac,
+        ip: details?.currentIp ?? "",
+        hostname: details?.dhcpHostname ?? details?.currentIp ?? mac,
+        manufacturer: "",
+        wired: true,
+        ap: "offline",
+        vlan: "—",
+        signal: 0,
+        satisfaction: 0,
+        rxRate: 0,
+        txRate: 0,
+        rxBytes: 0,
+        txBytes: 0,
+        lastSeen: new Date().toISOString(),
+      }
+    : null;
+  const client = liveMatch ?? (mac ? placeholder : null);
+  const open = !!client;
   const mockHist = client && !isLive ? clientHistory[client.id] ?? [] : [];
   const dpi = client ? clientDpi[client.id] ?? [] : [];
-  const fwEvents = client ? fwList.filter((e) => e.clientMac?.toLowerCase() === client?.mac?.toLowerCase()).slice(0, 12) : [];
 
   // Live throughput ring-buffer: sample current rx/tx rate every time the
   // useClients poll refreshes while the drawer is open.
@@ -61,17 +124,42 @@ export function ClientDrawer({ id, onClose }: { id: string | null; onClose: () =
   }, [client, isLive]);
   const history = isLive ? liveHist.map((s) => ({ time: s.t, rx: s.rx, tx: s.tx })) : mockHist;
 
-  const [details, setDetails] = useState<ClientDetails | null>(null);
-  useEffect(() => {
-    setDetails(null);
-    if (!client?.mac) return;
-    let cancelled = false;
-    apiFetch(`/api/clients/${encodeURIComponent(client.mac)}/details`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (!cancelled && d) setDetails(d as ClientDetails); })
-      .catch(() => { /* offline / preview */ });
-    return () => { cancelled = true; };
-  }, [client?.mac]);
+  // Firewall rows: prefer the per-client server query; fall back to filtering
+  // the global list in demo/preview mode.
+  const firewallEvents = details
+    ? details.firewallEvents
+    : client
+      ? fwList
+          .filter((e) => e.clientMac?.toLowerCase() === client.mac?.toLowerCase())
+          .slice(0, 25)
+          .map((e, i) => ({
+            id: i,
+            time: new Date(e.time).getTime(),
+            rule: e.rule,
+            action: e.action,
+            eventType: e.eventType,
+            srcIp: e.srcIp ?? null,
+            dstIp: e.dstIp ?? null,
+            dstPort: e.dstPort ?? null,
+            proto: e.proto ?? null,
+            reason: e.reason ?? null,
+          }))
+      : [];
+
+  // Unified Wi-Fi/hostapd/CEF timeline; falls back to STA-only recent events.
+  const wifiEvents = details
+    ? (details.wifiEvents ?? []).length
+      ? details.wifiEvents
+      : (details.wifiAuth?.recent ?? []).map((e) => ({
+          time: e.time,
+          source: "sta-tracker",
+          event_type: e.event_type,
+          outcome: e.event_type === "failure" ? "failure" : "success",
+          vap: e.vap,
+          rssi: e.rssi,
+          reason: e.reason,
+        }))
+    : [];
 
   return (
     <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
@@ -84,7 +172,9 @@ export function ClientDrawer({ id, onClose }: { id: string | null; onClose: () =
                 {client.hostname}
               </SheetTitle>
               <SheetDescription className="font-mono text-xs">
-                {client.mac} · {client.ip} · {client.manufacturer}
+                {client.mac}
+                {client.ip ? ` · ${client.ip}` : ""}
+                {client.manufacturer ? ` · ${client.manufacturer}` : ""}
               </SheetDescription>
             </SheetHeader>
 
@@ -146,48 +236,66 @@ export function ClientDrawer({ id, onClose }: { id: string | null; onClose: () =
               </Section>
             )}
 
-
-            {details && (details.wifiAuth.total > 0 || details.wifiAuth.failures > 0) && (
-              <Section title="Wi-Fi auth events (from syslog)">
+            {details && (wifiEvents.length > 0 || (details.wifiAuth?.total ?? 0) > 0) && (
+              <Section title="Wi-Fi events (syslog + CEF)">
                 <div className="grid grid-cols-3 gap-2 mb-2 text-xs">
-                  <Tile label="Total" value={details.wifiAuth.total} />
+                  <Tile label="Total" value={details.wifiAuth?.total ?? wifiEvents.length} />
                   <Tile
                     label="Failures"
                     value={
-                      <span className={details.wifiAuth.failures > 0 ? "text-severity-error" : ""}>
-                        {details.wifiAuth.failures}
+                      <span className={(details.wifiAuth?.failures ?? 0) > 0 ? "text-severity-error" : ""}>
+                        {details.wifiAuth?.failures ?? 0}
                       </span>
                     }
                   />
                   <Tile
                     label="Last failure"
-                    value={details.wifiAuth.lastFailureAt ? relativeTime(details.wifiAuth.lastFailureAt) : "—"}
+                    value={details.wifiAuth?.lastFailureAt ? relativeTime(details.wifiAuth.lastFailureAt) : "—"}
                   />
                 </div>
-                {details.wifiAuth.recent.length > 0 && (
+                {wifiEvents.length > 0 && (
                   <ul className="divide-y divide-border">
-                    {details.wifiAuth.recent.slice(0, 8).map((e, i) => (
+                    {wifiEvents.slice(0, 14).map((e, i) => (
                       <li key={i} className="py-1.5 text-xs flex items-center gap-2">
                         <span className={cn(
-                          "px-1.5 py-0.5 rounded text-[10px] uppercase font-medium flex items-center gap-1",
-                          e.event_type === "failure"
+                          "px-1.5 py-0.5 rounded text-[10px] uppercase font-medium flex items-center gap-1 shrink-0",
+                          e.outcome === "failure" || /fail/i.test(e.event_type ?? "")
                             ? "bg-severity-error/15 text-severity-error"
                             : "bg-chart-2/15 text-chart-2",
                         )}>
-                          {e.event_type === "failure" && <ShieldAlert className="h-3 w-3" />}
-                          {e.event_type ?? "event"}
+                          {(e.outcome === "failure" || /fail/i.test(e.event_type ?? "")) && <ShieldAlert className="h-3 w-3" />}
+                          {(e.event_type ?? "event").replace(/_/g, " ")}
                         </span>
-                        <span className="font-mono text-[10px] text-muted-foreground">{e.vap ?? ""}</span>
+                        <span className="font-mono text-[10px] text-muted-foreground shrink-0">{e.vap ?? ""}</span>
                         <span className="text-muted-foreground truncate flex-1">
-                          {e.reason ?? (e.assoc_status != null ? `assoc=${e.assoc_status}` : "")}
+                          {e.reason ?? ""}
                           {e.rssi != null ? `  ·  ${e.rssi} dBm` : ""}
-                          {e.auth_failures ? `  ·  ${e.auth_failures} fail` : ""}
                         </span>
-                        <span className="text-muted-foreground tabular-nums">{relativeTime(e.time)}</span>
+                        <span className="text-muted-foreground tabular-nums shrink-0">{relativeTime(e.time)}</span>
                       </li>
                     ))}
                   </ul>
                 )}
+              </Section>
+            )}
+
+            {details && details.dhcpLeases.length > 0 && (
+              <Section title={`DHCP leases (${details.dhcpLeases.length})`}>
+                <ul className="divide-y divide-border">
+                  {details.dhcpLeases.slice(0, 10).map((l, i) => (
+                    <li key={i} className="py-1.5 text-xs flex items-center gap-2">
+                      <span className={cn(
+                        "px-1.5 py-0.5 rounded text-[10px] uppercase font-medium shrink-0",
+                        l.op === "DHCPACK" ? "bg-chart-2/15 text-chart-2" : "bg-secondary/50 text-muted-foreground",
+                      )}>
+                        {l.op ?? "dhcp"}
+                      </span>
+                      <span className="font-mono">{l.ip}</span>
+                      <span className="text-muted-foreground truncate flex-1">{l.hostname ?? "—"}</span>
+                      <span className="text-muted-foreground tabular-nums shrink-0">{relativeTime(l.time)}</span>
+                    </li>
+                  ))}
+                </ul>
               </Section>
             )}
 
@@ -212,20 +320,23 @@ export function ClientDrawer({ id, onClose }: { id: string | null; onClose: () =
               </Section>
             )}
 
-            <Section title={`Recent firewall events (${fwEvents.length})`}>
-              {fwEvents.length === 0 ? (
+            <Section title={`Recent firewall events (${firewallEvents.length})`}>
+              {firewallEvents.length === 0 ? (
                 <p className="text-xs text-muted-foreground">No firewall events for this client.</p>
               ) : (
                 <ul className="divide-y divide-border">
-                  {fwEvents.map((e) => (
+                  {firewallEvents.slice(0, 15).map((e) => (
                     <li key={e.id} className="py-1.5 text-xs flex items-center gap-2">
                       <span className={cn(
-                        "px-1.5 py-0.5 rounded text-[10px] uppercase font-medium",
-                        isBlockedAction(e.action) ? "bg-severity-error/15 text-severity-error" : "bg-chart-2/15 text-chart-2",
-                      )}>{e.action}</span>
-                      <span className="font-mono">{e.rule}</span>
-                      <span className="text-muted-foreground truncate flex-1">{e.reason}</span>
-                      <span className="text-muted-foreground tabular-nums">{relativeTime(e.time)}</span>
+                        "px-1.5 py-0.5 rounded text-[10px] uppercase font-medium shrink-0",
+                        isBlockedAction(e.action ?? undefined) ? "bg-severity-error/15 text-severity-error" : "bg-chart-2/15 text-chart-2",
+                      )}>{e.action ?? "—"}</span>
+                      <span className="font-mono truncate max-w-[130px]">{e.rule ?? "—"}</span>
+                      <span className="text-muted-foreground truncate flex-1">
+                        {e.dstIp ? `${e.dstIp}${e.dstPort != null ? `:${e.dstPort}` : ""}` : e.reason ?? ""}
+                        {e.proto ? ` · ${e.proto}` : ""}
+                      </span>
+                      <span className="text-muted-foreground tabular-nums shrink-0">{relativeTime(e.time)}</span>
                     </li>
                   ))}
                 </ul>

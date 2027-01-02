@@ -42,6 +42,7 @@ import { makeAuth } from "./auth.ts";
 import { registerApi } from "./api/routes.ts";
 import { ConfigStore } from "./config.ts";
 import { ThreatFeedManager } from "./threat/feeds.ts";
+import { EnrichmentWorker } from "./threat/enrichment.ts";
 import { FirewallLogExporter } from "./export/firewall-log.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -200,6 +201,15 @@ config.onChange((cfg) => unifi.apply(cfg.unifi));
 const threatFeeds = new ThreatFeedManager(db, config);
 threatFeeds.start();
 
+// ---- Background IP enrichment (GeoIP + quota-bounded AbuseIPDB) ----
+const enrichment = new EnrichmentWorker({
+  db,
+  getConfig: () => config.get().threatIntel,
+  threatFeeds,
+  logger: { info: (m) => console.log(m), warn: (m) => console.warn(m) },
+});
+enrichment.start();
+
 // ---- JSONL export of enriched firewall events (opt-in) ----
 const exporter = new FirewallLogExporter({
   db,
@@ -298,6 +308,7 @@ await registerApi(app, {
   retention: { state: retention, run: runRetention },
   threatFeeds,
   exporter,
+  enrichment,
   disableAuth: DISABLE_AUTH,
 });
 
@@ -353,6 +364,7 @@ async function shutdown(signal: string) {
   if (initialRetentionTimer) clearTimeout(initialRetentionTimer);
   if (retentionTimer) clearInterval(retentionTimer);
   exporter.stop();
+  enrichment.stop();
   unifi.stop();
   try { udp.close(); } catch { /* ignore */ }
   try { await app.close(); } catch { /* ignore */ }

@@ -44,9 +44,12 @@ export type ThreatAssessment = {
 
 export type ExportedFirewallEvent = {
   schema: "firesight.firewall-event.v1";
+  kind: "iptables" | "cef";
   event_id: number;
   ts: number;
   time: string;
+  /** Number of identical per-packet rows collapsed into this line (1 when unique or collapsing is off). */
+  count: number;
   action: string | null;
   direction: Direction;
   rule: string | null;
@@ -324,9 +327,11 @@ export function buildExportedEvent(
 
   return {
     schema: "firesight.firewall-event.v1",
+    kind: (row.message_type ?? "").toUpperCase() === "UNIFI_CEF_FIREWALL" ? "cef" : "iptables",
     event_id: row.id,
     ts: row.time,
     time: new Date(row.time).toISOString(),
+    count: 1,
     action: row.action ? row.action.toLowerCase() : null,
     direction: deriveDirection(row, raw, chain),
     rule: row.rule ?? null,
@@ -453,6 +458,7 @@ export type ExportStatus = {
   cursor: number | null;
   written: number;
   filtered: number;
+  collapsed: number;
   rotated: number;
   lastWriteAt: number | null;
   lastTickAt: number | null;
@@ -490,6 +496,7 @@ export class FirewallLogExporter {
   private stats = {
     written: 0,
     filtered: 0,
+    collapsed: 0,
     rotated: 0,
     lastWriteAt: null as number | null,
     lastTickAt: null as number | null,
@@ -604,7 +611,9 @@ export class FirewallLogExporter {
         .all(this.cursor, this.batchSize) as FirewallEventRow[];
       if (!rows.length) break;
 
-      const lines: string[] = [];
+      const events: ExportedFirewallEvent[] = [];
+      const collapse = cfg.collapseDuplicates !== false;
+      const seen = new Map<string, ExportedFirewallEvent>();
       for (const row of rows) {
         if (!isExportableFirewallRow(row)) {
           this.stats.filtered++;
@@ -615,8 +624,26 @@ export class FirewallLogExporter {
           this.stats.filtered++;
           continue;
         }
-        lines.push(JSON.stringify(ev));
+        if (collapse) {
+          // Collapse identical per-packet rows from the same timestamp (the
+          // UDR logs each blocked packet separately: same src/dst/port/action).
+          const key = [
+            ev.ts, ev.kind, ev.action, ev.direction, ev.rule,
+            ev.src_ip, ev.src_port, ev.dst_ip, ev.dst_port, ev.proto,
+            ev.src_zone, ev.dst_zone, ev.client_mac,
+          ].join("|");
+          const prev = seen.get(key);
+          if (prev) {
+            prev.count += 1;
+            this.stats.collapsed += 1;
+            continue;
+          }
+          seen.set(key, ev);
+        }
+        events.push(ev);
       }
+      // Serialize after duplicate collapsing so the `count` reflects merged rows.
+      const lines = events.map((ev) => JSON.stringify(ev));
 
       // Append (rotating by size before each line batch would overflow).
       let chunk: string[] = [];

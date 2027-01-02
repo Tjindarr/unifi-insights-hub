@@ -135,6 +135,15 @@ function ssidFromVap(vap?: string | null): string | null {
   return `${band} · SSID #${m[2]}`;
 }
 
+/** True when the event is a UniFi Threat Management IPS/IDS alert. */
+export function isIpsAlert(e: FirewallEvent): boolean {
+  const t = normalizeKey(e.eventType);
+  if (t === "ips_alert" || t === "ids_alert" || t === "threat_detected") return true;
+  const raw = (e.raw ?? {}) as Record<string, unknown>;
+  if (raw.ips === true) return true;
+  return typeof raw.signature === "string" && raw.signature.length > 0;
+}
+
 /**
  * Produce a single-line, human-readable summary of a firewall/STA event.
  * Falls back gracefully when fields are missing.
@@ -142,6 +151,26 @@ function ssidFromVap(vap?: string | null): string | null {
 export function describeFirewallEvent(e: FirewallEvent): string {
   const raw = (e.raw ?? {}) as Record<string, unknown>;
   const evType = normalizeKey(e.eventType);
+
+  // ---- UniFi Threat Management IPS/IDS alerts ----
+  if (isIpsAlert(e)) {
+    const label = evType === "ids_alert"
+      ? "IDS alert"
+      : evType === "ips_alert"
+        ? "IPS alert"
+        : labelFor(e.eventType) ?? "Threat detected";
+    const bits: string[] = [label];
+    const sig = typeof raw.signature === "string" ? raw.signature : null;
+    if (sig) bits.push(sig);
+    const sigId = raw.signatureId != null ? String(raw.signatureId) : null;
+    if (sigId) bits.push(`sig ${sigId}`);
+    if (raw.risk != null && raw.risk !== "") bits.push(`risk ${String(raw.risk)}`);
+    if (e.srcIp || e.dstIp) {
+      const port = e.dstPort != null ? `:${e.dstPort}` : "";
+      bits.push(`${e.srcIp ?? "?"} → ${e.dstIp ?? "?"}${port}`);
+    }
+    return bits.join(" · ");
+  }
 
   // ---- UniFi CEF admin audit (Network Accessed) ----
   if (evType === "network_accessed") {

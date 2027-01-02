@@ -93,9 +93,33 @@ export function extractFirewall(message: string, appname: string): FirewallField
       // keys: the source is only in UNIFIsrcClient* and the policy name only
       // in UNIFIfirewallPolicy.
       const policyName = kv.UNIFIpolicyName || kv.UNIFIfirewallPolicy || null;
-      result.rule = policyName || `ZBF-${kv.UNIFIpolicyType ?? "Policy"}`;
-      result.action = normalizeCefAction(kv.act, eventName);
-      result.event_type = eventName.toLowerCase().replace(/\s+/g, "_");
+      const signature = kv.UNIFIipsSignature || null;
+      const signatureId = kv.UNIFIipsSignatureId || null;
+      const isThreatAlert =
+        /threat|ips|ids|intrusion|signature/i.test(eventName) ||
+        signature != null ||
+        signatureId != null;
+      let eventType = eventName.toLowerCase().replace(/\s+/g, "_");
+      let action = normalizeCefAction(kv.act, eventName);
+      if (isThreatAlert) {
+        // Normalize IDS/IPS/threat event names to canonical labels so the UI
+        // can highlight them and the export can filter on them.
+        const blocked = ["allow", "deny", "reject"].includes(action)
+          ? action !== "allow"
+          : kv.act
+            ? !/allow|alert|permit|pass/i.test(kv.act)
+            : true;
+        if (/ids|intrusion.detection/i.test(eventName)) eventType = "ids_alert";
+        else if (/ips|intrusion.prevention/i.test(eventName) || (signature != null && blocked)) {
+          eventType = "ips_alert";
+        } else if (signature != null) eventType = "ids_alert";
+        else eventType = "threat_detected";
+        action = blocked ? "deny" : "allow";
+      }
+
+      result.rule = policyName || (isThreatAlert ? "IPS" : `ZBF-${kv.UNIFIpolicyType ?? "Policy"}`);
+      result.action = action;
+      result.event_type = eventType;
       result.message_type = "UNIFI_CEF_FIREWALL";
       result.src_ip = kv.src ?? kv.UNIFIsrcClientIp ?? null;
       result.dst_ip = kv.dst ?? kv.UNIFIdstClientIp ?? kv.UNIFIdstClientAlias ?? kv.UNIFIdstClientHostname ?? null;
@@ -112,16 +136,20 @@ export function extractFirewall(message: string, appname: string): FirewallField
           result.client_name_source = "unifi_hostname";
         }
       }
-      result.reason = kv.UNIFIipsSignature || kv.msg || eventName;
+      result.reason = signature || kv.msg || eventName;
       result.raw_json = JSON.stringify({
         srcZone: kv.UNIFIsrcZone ?? null,
         dstZone: kv.UNIFIdstZone ?? null,
         policyType: kv.UNIFIpolicyType ?? null,
         policyName,
         risk: kv.UNIFIrisk ?? null,
-        signature: kv.UNIFIipsSignature ?? null,
-        signatureId: kv.UNIFIipsSignatureId ?? null,
+        signature,
+        signatureId,
         app: kv.app ?? null,
+        ips: isThreatAlert,
+        eventName,
+        severity: header[6] ?? null,
+        act: kv.act ?? null,
       });
       return result;
     }
