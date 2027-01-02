@@ -20,9 +20,12 @@ import { UnifiManager } from "../unifi/manager.ts";
 import type { ThreatFeedManager } from "../threat/feeds.ts";
 import type { FirewallLogExporter } from "../export/firewall-log.ts";
 import {
+  abuseBlockQuota,
   abuseQuota,
   abuseQuotaExhausted,
-  markAbuseExhausted,
+  checkBlockQuotaExhausted,
+  markRateLimited,
+  updateQuotaFromHeaders,
 } from "../threat/quota.ts";
 import { analytics } from "../db/analytics.ts";
 import type { EnrichmentWorker } from "../threat/enrichment.ts";
@@ -191,6 +194,8 @@ export async function registerApi(
         checkOnMiss: boolean;
         autoEnrich: boolean;
         autoEnrichMaxPerHour: number;
+        cacheTtlDays: number;
+        checkBlockPerDay: number;
       }>;
       syslog?: Partial<{ tzOffsetMinutes: number; useArrivalTime: boolean }>;
       logExport?: Partial<{
@@ -253,6 +258,8 @@ export async function registerApi(
         checkOnMiss: current.threatIntel.checkOnMiss,
         autoEnrich: current.threatIntel.autoEnrich,
         autoEnrichMaxPerHour: current.threatIntel.autoEnrichMaxPerHour,
+        cacheTtlDays: current.threatIntel.cacheTtlDays,
+        checkBlockPerDay: current.threatIntel.checkBlockPerDay,
       };
       if (body.threatIntel.feeds && typeof body.threatIntel.feeds === "object") {
         for (const [k, v] of Object.entries(body.threatIntel.feeds)) {
@@ -268,6 +275,14 @@ export async function registerApi(
       if (body.threatIntel.autoEnrichMaxPerHour != null) {
         const n = Math.floor(Number(body.threatIntel.autoEnrichMaxPerHour) || 0);
         ti.autoEnrichMaxPerHour = Math.min(1000, Math.max(0, n));
+      }
+      if (body.threatIntel.cacheTtlDays != null) {
+        const n = Math.floor(Number(body.threatIntel.cacheTtlDays) || 0);
+        ti.cacheTtlDays = Math.min(365, Math.max(1, n));
+      }
+      if (body.threatIntel.checkBlockPerDay != null) {
+        const n = Math.floor(Number(body.threatIntel.checkBlockPerDay) || 0);
+        ti.checkBlockPerDay = Math.min(5000, Math.max(0, n));
       }
       patch.threatIntel = ti;
     }
@@ -554,6 +569,10 @@ export async function registerApi(
       abuseQuotaExhausted: abuseQuotaExhausted(),
       abuseQuotaRetryAt: abuseQuota.retryAt,
       abuseQuotaError: abuseQuota.lastError,
+      abuseQuotaRemaining: abuseQuota.remaining,
+      abuseQuotaLimit: abuseQuota.limit,
+      abuseBlockQuotaExhausted: checkBlockQuotaExhausted(),
+      abuseBlockQuotaRemaining: abuseBlockQuota.remaining,
     };
   });
 
@@ -651,14 +670,12 @@ export async function registerApi(
 
   // ---- IP enrichment (GeoIP via ip-api.com; threat via AbuseIPDB if key set) ----
   // Persistent cache in SQLite so restarts do not re-spend API quota.
-  // TTLs: GeoIP 7 days, AbuseIPDB 7 days (per user request).
+  // TTLs come from threatIntel.cacheTtlDays (default 30 days).
   type IpInfoEntry = {
     country?: string; cc?: string; city?: string; isp?: string;
     abuseScore?: number; abuseReports?: number;
     threatFeeds?: string[];
   };
-  const GEO_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-  const ABUSE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
   const selectIp = db.prepare(
     "SELECT country, cc, city, isp, geo_fetched_at, abuse_score, abuse_reports, abuse_fetched_at FROM ip_enrichment WHERE ip = ?",
@@ -702,6 +719,8 @@ export async function registerApi(
       raw.split(",").map((s) => s.trim()).filter(Boolean),
     )).slice(0, 100);
     const now = Date.now();
+    const ti = config.get().threatIntel;
+    const ttlMs = Math.max(1, Math.floor(Number(ti.cacheTtlDays) || 30)) * 24 * 60 * 60 * 1000;
     const out: Record<string, IpInfoEntry> = {};
     const needGeo: string[] = [];
     const needAbuseCandidates: string[] = [];
@@ -711,7 +730,7 @@ export async function registerApi(
       out[ip] = rowToEntry(row);
       const geoAt = row?.geo_fetched_at ?? 0;
       const abAt = row?.abuse_fetched_at ?? 0;
-      if (now - geoAt > GEO_TTL_MS) needGeo.push(ip);
+      if (now - geoAt > ttlMs) needGeo.push(ip);
 
       // Local threat-feed match takes precedence over the API. If the IP is
       // in any blocklist we skip the /check call entirely, which protects the
@@ -724,7 +743,7 @@ export async function registerApi(
         continue;
       }
 
-      if (now - abAt > ABUSE_TTL_MS) needAbuseCandidates.push(ip);
+      if (now - abAt > ttlMs) needAbuseCandidates.push(ip);
     }
 
     if (needGeo.length) {
@@ -764,15 +783,21 @@ export async function registerApi(
       }
     }
 
-    const ti = config.get().threatIntel;
+    const tiAfter = config.get().threatIntel;
     const abuseKey =
-      ti.abuseIpdbKey ||
+      tiAfter.abuseIpdbKey ||
       process.env.ABUSEIPDB_KEY ||
       process.env.ABUSEIPDB_API_KEY;
 
-    // Only spend /check quota when explicitly enabled AND a key is configured.
+    // When the background enrichment worker is on, interactive lookups are
+    // cache-only: the page never spends /check quota (the worker handles it
+    // with priority + budget). Manual /check only runs when the worker is off.
     const quotaBlocked = abuseQuotaExhausted();
-    const needAbuse = ti.checkOnMiss !== false && !quotaBlocked ? needAbuseCandidates : [];
+    const backgroundWorkerOn = !!tiAfter.autoEnrich;
+    const needAbuse =
+      tiAfter.checkOnMiss !== false && !quotaBlocked && !backgroundWorkerOn
+        ? needAbuseCandidates
+        : [];
     let abuseFetched = 0;
     if (abuseKey && needAbuse.length) {
       // Hard cap per request to protect the free-tier 1000/day quota.
@@ -784,21 +809,30 @@ export async function registerApi(
             `https://api.abuseipdb.com/api/v2/check?ipAddress=${encodeURIComponent(ip)}&maxAgeInDays=90`,
             { headers: { Key: abuseKey, Accept: "application/json" } },
           );
+          updateQuotaFromHeaders(abuseQuota, r.headers);
           if (r.status === 429) {
-            markAbuseExhausted("AbuseIPDB daily quota exhausted (HTTP 429)");
+            markRateLimited(
+              abuseQuota,
+              "AbuseIPDB daily quota exhausted (HTTP 429)",
+              r.headers.get("retry-after"),
+            );
             return;
           }
           if (!r.ok) {
             // Some plans return 403 when the quota is exceeded — treat as exhaustion too.
             if (r.status === 403) {
-              markAbuseExhausted(`AbuseIPDB request blocked (HTTP ${r.status})`);
+              markRateLimited(
+                abuseQuota,
+                `AbuseIPDB request blocked (HTTP ${r.status})`,
+                r.headers.get("retry-after"),
+              );
             }
             return;
           }
           const j = (await r.json()) as { data?: { abuseConfidenceScore?: number; totalReports?: number }; errors?: Array<{ detail?: string; status?: number }> };
           if (j.errors && j.errors.length) {
             const detail = j.errors[0]?.detail ?? "AbuseIPDB error";
-            if (/quota|limit|exceed/i.test(detail)) markAbuseExhausted(detail);
+            if (/quota|limit|exceed/i.test(detail)) markRateLimited(abuseQuota, detail);
             return;
           }
           const score = j.data?.abuseConfidenceScore ?? null;
@@ -820,7 +854,8 @@ export async function registerApi(
       ok: true,
       data: out,
       abuseEnabled: !!abuseKey,
-      checkOnMiss: ti.checkOnMiss !== false,
+      checkOnMiss: tiAfter.checkOnMiss !== false,
+      backgroundEnrichment: backgroundWorkerOn,
       cached: ips.length - needGeo.length,
       geoFetched: needGeo.length,
       abuseFetched,

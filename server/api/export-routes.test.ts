@@ -303,4 +303,35 @@ describe("/api/ipinfo feed handling", () => {
       | undefined;
     expect(row?.abuse_score ?? null).toBeNull();
   });
+
+  it("never calls AbuseIPDB from the page when background enrichment is on", async () => {
+    fx.config.update({
+      threatIntel: {
+        ...fx.config.get().threatIntel,
+        abuseIpdbKey: "test-key",
+        autoEnrich: true,
+        checkOnMiss: true,
+        cacheTtlDays: 30,
+      },
+    });
+    const now = Date.now();
+    fx.db.prepare(
+      `INSERT OR REPLACE INTO ip_enrichment
+       (ip, country, cc, city, isp, geo_fetched_at, abuse_score, abuse_reports, abuse_fetched_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run("198.51.100.44", "Testland", "TL", "Testville", "ISP", now, null, null, null);
+
+    const fetchSpy = vi.fn(async () => { throw new Error("outbound fetch must not happen"); });
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      const res = await fx.app.inject({ method: "GET", url: "/api/ipinfo?ips=198.51.100.44" });
+      expect(res.statusCode).toBe(200);
+      const body = res.json();
+      expect(body.backgroundEnrichment).toBe(true);
+      expect(body.abuseFetched).toBe(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

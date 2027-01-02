@@ -259,10 +259,23 @@ first launch. Rotate by editing in the UI; restart not required.
 
 - **GeoIP** lookups via `ip-api.com` (free, batched, cached).
 - **AbuseIPDB** — paste an API key in **Settings → AbuseIPDB** to colour
-  rows by abuse confidence score.
-- **Offline feeds** — FireHOL Level 1 and Spamhaus DROP lists are pulled
-  hourly and matched against firewall events using CIDR ranges stored in
-  SQLite. No outbound calls per packet.
+  rows by abuse confidence score. The key also enables the daily
+  AbuseIPDB Blacklist feed (one request/day, separate from `/check`).
+- **Offline feeds** — FireHOL Level 1, Spamhaus DROP and IPsum level 4
+  (aggregated from many public lists, no API key) are pulled daily and
+  matched against firewall events using IP/CIDR ranges stored in SQLite.
+  No outbound calls per packet. IPsum levels 3 (higher coverage) and 5
+  (more conservative) plus extra feeds can be toggled in Settings.
+- **Quota-friendly enrichment** — cached lookups last `cacheTtlDays`
+  (default 30 days) and only blocked external sources are sent to
+  AbuseIPDB (allowed outbound destinations get GeoIP only), prioritised by
+  hit count. While background enrichment is on, the Firewall page never
+  spends AbuseIPDB quota itself. The worker respects `X-RateLimit-Remaining`
+  / `-Reset` headers and `Retry-After` on 429, and uses the separate free
+  `/check-block` allowance (100 requests/day, one per /24 when ≥2 queued
+  IPs share it; free-plan blocks cover a 30-day report window) before
+  falling back to per-IP `/check` within the hourly budget
+  (`autoEnrichMaxPerHour`, default 40).
 
 ## Retention & cleanup
 
@@ -436,6 +449,8 @@ Almost everything is configurable from the UI and persisted in
 | `LOG_EXPORT_COLLAPSE_DUPLICATES` | `true` | Seed duplicate-packet collapsing |
 | `AUTO_ENRICH` | `true` | Background enrichment worker on/off (seed) |
 | `AUTO_ENRICH_MAX_PER_HOUR` | `40` | AbuseIPDB `/check` budget per hour for the worker (seed) |
+| `THREAT_CACHE_TTL_DAYS` | `30` | Seed GeoIP/AbuseIPDB cache lifetime in days |
+| `ABUSEIPDB_CHECK_BLOCK_PER_DAY` | `100` | Seed daily `/check-block` cap (one per /24; free tier allows 100; 0 disables) |
 
 ## Container image & releases
 

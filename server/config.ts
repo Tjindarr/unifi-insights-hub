@@ -43,6 +43,13 @@ export type ThreatIntelSettings = {
   autoEnrich: boolean;
   /** Maximum AbuseIPDB /check lookups the background worker may spend per hour. */
   autoEnrichMaxPerHour: number;
+  /** How long cached GeoIP and AbuseIPDB results stay fresh (days). */
+  cacheTtlDays: number;
+  /**
+   * Maximum AbuseIPDB /check-block calls (one per /24) the worker may spend
+   * per UTC day. Free plan allows 100/day; 0 disables /check-block.
+   */
+  checkBlockPerDay: number;
 };
 
 export type SyslogSettings = {
@@ -120,7 +127,8 @@ function defaults(): AppConfig {
     },
     threatIntel: {
       abuseIpdbKey: env("ABUSEIPDB_KEY", env("ABUSEIPDB_API_KEY", "")) ?? "",
-      // Defaults: AbuseIPDB blacklist (needs key), FireHOL L1, Spamhaus DROP.
+      // Defaults: AbuseIPDB blacklist (needs key), FireHOL L1, Spamhaus DROP,
+      // IPsum level 4 (aggregated 4+ blocklists, no key).
       feeds: {
         abuseipdb_blacklist: true,
         firehol_level1: true,
@@ -129,10 +137,15 @@ function defaults(): AppConfig {
         et_compromised: false,
         blocklist_de: false,
         cins_army: false,
+        ipsum_level4: true,
+        ipsum_level5: false,
+        ipsum_level3: false,
       },
       checkOnMiss: true,
       autoEnrich: (env("AUTO_ENRICH", "true") ?? "true") !== "false",
       autoEnrichMaxPerHour: Math.max(0, num("AUTO_ENRICH_MAX_PER_HOUR", 40)),
+      cacheTtlDays: Math.min(365, Math.max(1, num("THREAT_CACHE_TTL_DAYS", 30))),
+      checkBlockPerDay: Math.min(5000, Math.max(0, num("ABUSEIPDB_CHECK_BLOCK_PER_DAY", 100))),
     },
     syslog: {
       tzOffsetMinutes: num("SYSLOG_TZ_OFFSET_MIN", 0),
@@ -223,6 +236,8 @@ export class ConfigStore {
         checkOnMiss: this.cfg.threatIntel.checkOnMiss,
         autoEnrich: this.cfg.threatIntel.autoEnrich,
         autoEnrichMaxPerHour: this.cfg.threatIntel.autoEnrichMaxPerHour,
+        cacheTtlDays: this.cfg.threatIntel.cacheTtlDays,
+        checkBlockPerDay: this.cfg.threatIntel.checkBlockPerDay,
       },
       syslog: { ...this.cfg.syslog },
       logExport: { ...this.cfg.logExport },
